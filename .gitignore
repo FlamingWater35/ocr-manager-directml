@@ -46,6 +46,9 @@ Fonts/
 *.md
 !README.md
 !AGENTS.md
+# Project skills for agents working in this checkout: they are instructions
+# about this repository, so they belong with it rather than in a user profile.
+!/.dsh/skills/**/*.md
 
 # Real-world test media (the two 4K clips and the .ass files beside them):
 # large, and not ours to redistribute. tests/ synthesizes its own clips, so a
