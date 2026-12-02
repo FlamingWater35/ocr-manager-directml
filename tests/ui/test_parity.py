@@ -317,6 +317,18 @@ PARITY = {
         "tests/ui/test_stray_windows.py::test_the_follow_pill_has_a_parent_before_it_is_shown",
         "tests/ui/test_episode_views.py::test_the_follow_button_never_becomes_a_window_of_its_own",
     ],
+    # A run reads frames for tens of seconds before its first line exists
+    # (22.97 s on the 4K reference clip), and an empty gradient for that long
+    # reads as a hang. The stage says which work it is waiting on.
+    "Live view: the empty stage says what the run is waiting for": [
+        "tests/ui/test_episode_views.py::test_the_empty_stage_names_the_work_it_is_waiting_on",
+        "tests/ui/test_episode_views.py::test_the_empty_stage_follows_the_phase_it_is_in",
+        "tests/ui/test_episode_views.py::test_a_queued_file_says_the_run_is_starting",
+        "tests/ui/test_episode_views.py::test_the_empty_stage_falls_silent_once_there_is_a_line",
+        "tests/ui/test_episode_views.py::test_a_paused_run_does_not_claim_to_be_looking",
+        "tests/ui/test_episode_views.py::test_the_status_line_keeps_the_arc_turning",
+        "tests/ui/test_episode_views.py::test_the_status_line_is_painted_on_the_empty_stage",
+    ],
 }
 
 MANUAL_CHECKS = {

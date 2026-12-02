@@ -23,7 +23,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from app.episode_feed import Line, LineFeed, format_ts
-from app.run_snapshot import CANCELLED, DONE, FAILED, RUNNING, RunFileRow, RunSnapshot
+from app.run_snapshot import CANCELLED, DONE, FAILED, QUEUED, RUNNING, RunFileRow, RunSnapshot
 from app.theme import tokens
 from app.views.episode import DoneView, PrepareView, ScriptPanel, WorkingView
 from app.views.episode import prepare as prepare_module
@@ -45,7 +45,13 @@ from app.views.episode.prepare import (
     DONE as CHECK_DONE,
 )
 from app.views.episode.slideshow import pushed_rect
-from app.views.episode.working import TITLE_DIALOGUE, TITLE_LABELS
+from app.views.episode.working import (
+    STATUS_DIALOGUE,
+    STATUS_LABELS,
+    STATUS_STARTING,
+    TITLE_DIALOGUE,
+    TITLE_LABELS,
+)
 from core.detect import crop as crop_detect
 from core.detect.brightness import FLAG_NARROW_PLATEAU
 from core.project import (
@@ -548,6 +554,109 @@ def test_a_frame_the_decoder_could_not_read_stops_the_spinner(qapp):
 
     assert view.script.lines() == [Line(*line)]
     assert not view.slideshow.waiting(), "an unreadable frame is not one still coming"
+
+
+# --------------------------------------------------------------------------
+# The empty stage before the first line
+# --------------------------------------------------------------------------
+
+def test_the_empty_stage_names_the_work_it_is_waiting_on(qapp):
+    """A run reads frames for tens of seconds before its first line exists --
+    measured on the 4K reference clip, 22.97 s -- and an empty gradient for
+    that long reads as a hang. The stage says what it is doing instead."""
+    controller = StubController(ready_entry())
+    controller.snapshot = run_snapshot(progress=0.08, phase="Extracting dialogue")
+    view = working(controller, FakeClock())
+    view._refresh_hud()
+    assert not view.slideshow.has_picture()
+    assert view.slideshow.status() == STATUS_DIALOGUE
+
+
+def test_the_empty_stage_follows_the_phase_it_is_in(qapp):
+    """The words change with the phase, so a run that moves on from dialogue to
+    labels does not keep claiming to look for dialogue."""
+    controller = StubController(ready_entry())
+    clock = FakeClock()
+    view = working(controller, clock)
+    controller.snapshot = run_snapshot(progress=0.1, phase="Extracting dialogue")
+    view._refresh_hud()
+    assert view.slideshow.status() == STATUS_DIALOGUE
+
+    controller.snapshot = run_snapshot(progress=0.55, phase="Extracting labels")
+    view._refresh_hud()
+    assert view.slideshow.status() == STATUS_LABELS
+
+
+def test_a_queued_file_says_the_run_is_starting(qapp):
+    controller = StubController(ready_entry())
+    view = working(controller, FakeClock())
+    controller.snapshot = run_snapshot(state=QUEUED)
+    view._refresh_hud()
+    assert view.slideshow.status() == STATUS_STARTING
+
+
+def test_the_empty_stage_falls_silent_once_there_is_a_line(qapp):
+    """Two voices for one wait would be one too many: once a line is on screen
+    the stage either shows its frame or says "Loading frame…", and the phase
+    line must get out of the way."""
+    controller = StubController(ready_entry())
+    controller.snapshot = run_snapshot(progress=0.1, phase="Extracting dialogue")
+    clock = FakeClock()
+    view = working(controller, clock)
+    view._refresh_hud()
+    assert view.slideshow.status() == STATUS_DIALOGUE
+
+    line = batch(1)[0]
+    controller.run_subtitle.emit(NAME, *line)
+    settle()
+    view.tick()
+    controller.deliver_frame(NAME, Line(*line).mid)
+    view.tick()
+    assert view.shown_line() == Line(*line)
+    assert view.slideshow.status() == "", "a line on screen answers the question itself"
+
+
+def test_a_paused_run_does_not_claim_to_be_looking(qapp):
+    """Paused and stopping are states the HUD names; a second voice on the
+    picture saying the run is looking for dialogue would contradict it."""
+    controller = StubController(ready_entry())
+    view = working(controller, FakeClock())
+    row = RunFileRow(NAME, state=RUNNING, phase="Extracting dialogue", progress=0.1, started_at=0.0)
+    for snapshot in (RunSnapshot(files=(row,), started_at=0.0, parallel=1, paused=True),
+                     RunSnapshot(files=(row,), started_at=0.0, parallel=1, stopping=True),
+                     RunSnapshot(files=(row,), started_at=0.0, parallel=1, finished=True)):
+        controller.snapshot = snapshot
+        view._refresh_hud()
+        assert view.slideshow.status() == "", "the HUD already says what this state is"
+
+
+def test_the_status_line_keeps_the_arc_turning(qapp):
+    """A still arc is indistinguishable from a stopped one, so the status state
+    must run the spinner even though no frame was asked for yet."""
+    controller = StubController(ready_entry())
+    controller.snapshot = run_snapshot(progress=0.1, phase="Extracting dialogue")
+    view = working(controller, FakeClock())
+    view.show()
+    view._refresh_hud()
+    assert view.slideshow.status()
+    assert view.slideshow._spinner.running(), "the wait has to look alive"
+    view.close()
+
+
+def test_the_status_line_is_painted_on_the_empty_stage(qapp):
+    """Painted, not just stored: the message has to reach the pixels, or the
+    user still sees an empty gradient."""
+    controller = StubController(ready_entry())
+    controller.snapshot = run_snapshot(progress=0.1, phase="Extracting dialogue")
+    view = working(controller, FakeClock())
+    view.resize(900, 520)
+    view._refresh_hud()
+    silent = view.slideshow.grab().toImage()
+
+    controller.snapshot = run_snapshot(progress=0.55, phase="Extracting labels")
+    view._refresh_hud()
+    speaking = view.slideshow.grab().toImage()
+    assert speaking != silent, "the status line drew nothing"
 
 
 def test_a_late_frame_replaces_the_spinner_under_the_same_words(qapp):

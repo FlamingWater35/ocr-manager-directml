@@ -27,6 +27,16 @@ which is the difference the user is actually waiting on. The spinner is
 painted last, inside the same paint event, so it can never get out of step
 with the picture it is about.
 
+`SlideShow` also carries a status line for the state before any frame exists
+at all (`set_status`): a run spends its first tens of seconds reading frames
+it has not yet turned into a line -- measured on the 4K reference clip, the
+first dialogue event arrives at 22.97 s -- and an empty gradient for that
+long reads as a hang. The message says what the run is doing ("Looking for
+dialogue…") and pulses slowly, so it is visibly alive without competing with
+the picture that replaces it. It is a different state from the spinner: the
+spinner means "your frame is coming", the status means "there is nothing to
+frame yet".
+
 Both are plain painted QWidgets driven by QVariantAnimation (no QML). With
 `animated=False` every animation jumps to its end value, which is what the
 offscreen tests use: they assert what is shown, never how long it took.
@@ -65,6 +75,11 @@ TAG_ALPHA = 179                # .ts background rgba(10,12,16,.7)
 LOADING_RADIUS = 15            # mockup px, the spinner on an empty stage
 LOADING_TEXT_GAP = 10          # mockup px between the spinner and its label
 LOADING_TEXT_HEIGHT = 20       # mockup px, one line of SMALL_SIZE text
+STATUS_PULSE_MS = 1800         # one breath of the "Looking for dialogue…" line
+STATUS_ALPHA_MIN = 0.45        # how far the status line fades before it comes back
+STATUS_GAP = 14                # mockup px between the status line and the spinner above it
+STATUS_RADIUS = 20             # mockup px: the only thing on the stage, so it is not a 11 px arc
+STATUS_WIDTH = 2.6             # mockup px, the status arc's pen
 
 
 def paint_placeholder(painter: QPainter, rect: QRectF) -> None:
@@ -128,6 +143,12 @@ class SlideShow(QWidget):
         self._spinner = Spinner(self, animated=animated)
         self._spinner.changed.connect(self.update)
         self._waiting = False
+        self._status = ""
+        self._status_pulse = 1.0
+        self._pulse_animation = _animation(self, STATUS_ALPHA_MIN, 1.0, self._set_status_pulse)
+        self._pulse_animation.setDuration(STATUS_PULSE_MS)
+        self._pulse_animation.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._pulse_animation.setLoopCount(-1)
         self._fade_animation = _animation(self, 0.0, 1.0, self._set_fade)
         self._fade_animation.setDuration(FADE_MS)
         self._fade_animation.setEasingCurve(QEasingCurve.Type.InOutQuad)
@@ -165,7 +186,58 @@ class SlideShow(QWidget):
         self.update()
 
     def _sync_spinner(self) -> None:
-        self._spinner.set_running(self._waiting and self._current is None)
+        """Turn the arc while the stage is empty and there is a reason to be
+        working: a frame on its way, or a run that has not reported a line yet.
+
+        Both states draw the same arc. A still arc would be indistinguishable
+        from a stopped one, and the whole point of the status line is that the
+        wait looks alive -- so the spinner must run for it too, not only for
+        `_waiting`."""
+        self._spinner.set_running(self._current is None and (self._waiting or bool(self._status)))
+
+    def status(self) -> str:
+        """The line the empty stage shows while the run has nothing to frame."""
+        return self._status
+
+    def set_status(self, status: str) -> None:
+        """Say what the run is doing while there is no frame to show at all.
+
+        This is the state before the first line exists -- the first tens of
+        seconds of a run, spent reading frames that have not yet become text.
+        It is deliberately not the spinner: a spinner over an empty stage says
+        "your picture is coming", which is a lie when there is no picture to
+        come yet. The line breathes instead, so a still frame of the window
+        still looks alive."""
+        status = str(status or "")
+        if status == self._status:
+            return
+        self._status = status
+        self._sync_spinner()
+        self._sync_pulse()
+        self.update()
+
+    def _sync_pulse(self) -> None:
+        """Pulse only while the line is on screen and nothing else is: a status
+        behind a picture, or one that was cleared, must not keep a timer
+        running."""
+        running = bool(self._status) and self._current is None and self._animated and self.isVisible()
+        if running and self._pulse_animation.state() != QVariantAnimation.State.Running:
+            self._pulse_animation.start()
+        elif not running:
+            self._pulse_animation.stop()
+            self._status_pulse = 1.0
+
+    def _set_status_pulse(self, value: float) -> None:
+        self._status_pulse = float(value)
+        self.update()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._sync_pulse()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        self._pulse_animation.stop()
 
     def picture_key(self) -> int | None:
         """The shown pixmap's cache key: changes exactly when the picture does."""
@@ -194,6 +266,7 @@ class SlideShow(QWidget):
             self._push_animation.setDuration(max(MIN_PUSH_MS, int(hold_seconds * 1000)))
             self._start(self._push_animation, self._set_scale, 1.0, PUSH_IN)
             self._sync_spinner()
+            self._sync_pulse()
         self._caption = caption_text(text)
         self._stamp = stamp
         self._start(self._rise_animation, self._set_rise, 0.0, 1.0)
@@ -206,6 +279,7 @@ class SlideShow(QWidget):
         self._fade, self._scale, self._rise, self._previous_scale = 1.0, 1.0, 1.0, 1.0
         self._caption = self._stamp = ""
         self._sync_spinner()
+        self._sync_pulse()
         self.update()
 
     def _start(self, animation: QVariantAnimation, setter, start: float, end: float) -> None:
@@ -257,6 +331,8 @@ class SlideShow(QWidget):
         painter.restore()
         if self._current is None and self._waiting:
             self._paint_loading(painter, picture)
+        elif self._current is None and self._status:
+            self._paint_status(painter, picture)
         self._paint_stamp(painter, picture)
         self._paint_caption(painter, band)
         painter.end()
@@ -274,6 +350,33 @@ class SlideShow(QWidget):
         painter.drawText(text_box, int(Qt.AlignmentFlag.AlignHCenter) | int(Qt.AlignmentFlag.AlignTop), LOADING_TEXT)
         painter.restore()
         paint_spinner(painter, picture.center(), radius, self._spinner.phase())
+
+    def _paint_status(self, painter: QPainter, picture: QRectF) -> None:
+        """What the run is doing, on an empty stage, over a slowly turning arc.
+
+        The arc is larger than the frame-loading one (`STATUS_RADIUS` against
+        `LOADING_RADIUS`): it is the only thing on a 1440 px stage, and at the
+        loading size it read as a speck. This state is not "your frame is
+        coming" -- it is "the run is working and there is nothing to frame
+        yet" -- so the words say which work, and the breath keeps a still
+        screenshot from looking frozen.
+        """
+        radius = tokens.px(STATUS_RADIUS)
+        centre = QPointF(picture.center().x(),
+                         picture.center().y() - tokens.px(STATUS_GAP))
+        paint_spinner(painter, centre, radius, self._spinner.phase(),
+                      width=max(1.5, tokens.px(STATUS_WIDTH)))
+        text_box = QRectF(picture.left(), 0, picture.width(), tokens.px(LOADING_TEXT_HEIGHT))
+        text_box.moveCenter(QPointF(picture.center().x(),
+                                    centre.y() + radius + tokens.px(STATUS_GAP)))
+        painter.save()
+        painter.setFont(font(SMALL_SIZE))
+        colour = QColor(tokens.DIM)
+        colour.setAlphaF(self._status_pulse)
+        painter.setPen(colour)
+        painter.drawText(text_box, int(Qt.AlignmentFlag.AlignHCenter) | int(Qt.AlignmentFlag.AlignTop),
+                         self._status)
+        painter.restore()
 
     def _caption_height(self) -> float:
         metrics = QFontMetricsF(font(CAPTION_SIZE, 600))

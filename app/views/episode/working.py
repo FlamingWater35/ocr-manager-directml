@@ -81,6 +81,16 @@ TITLE_STOPPING = "Stopping…"
 TITLE_FINISHED = "Finished"
 POSITION = "{position} of {duration}"
 
+# What the empty stage says before the run has a line to show. A run reads
+# frames for tens of seconds before its first line exists (measured: the first
+# dialogue event of the 4K reference clip arrives at 22.97 s), and an empty
+# gradient for that long reads as a hang. The wording names the work in
+# progress, so the wait is legible and changes as the run moves on.
+STATUS_STARTING = "Starting the run…"
+STATUS_DIALOGUE = "Looking for dialogue…"
+STATUS_LABELS = "Looking for labels…"
+STATUS_WAITING = "Reading frames…"
+
 
 def hud_step(title: str, dialogue: bool, labels: bool) -> str:
     """"step 1 of 2" / "step 2 of 2" while a two-phase run reads its
@@ -104,6 +114,30 @@ def hud_title(snapshot, row) -> str:
     if not row.phase:
         return TITLE_STARTING
     return TITLE_DIALOGUE
+
+
+def stage_status(snapshot, row) -> str:
+    """What the empty stage says the run is doing, for the stretch before its
+    first line exists.
+
+    Empty once there is nothing to explain: the run is over, or paused, or
+    stopping -- those are states the HUD names, and a second voice on the
+    picture saying "Looking for dialogue…" over a finished run would be a
+    contradiction. "" means the stage draws nothing but its gradient."""
+    if snapshot is None or row is None or snapshot.finished:
+        return ""
+    if row.state in (DONE, FAILED, CANCELLED) or snapshot.paused or snapshot.stopping:
+        return ""
+    if row.state == QUEUED:
+        return STATUS_STARTING
+    phase = (row.phase or "").lower()
+    if "label" in phase:
+        return STATUS_LABELS
+    if "dialogue" in phase:
+        return STATUS_DIALOGUE
+    if row.phase:
+        return STATUS_WAITING
+    return STATUS_STARTING
 
 
 class Hud(QWidget):
@@ -409,6 +443,7 @@ class WorkingView(QWidget):
     def _show(self, line: Line, hold: float) -> None:
         frame = self._controller.frame(self._name, line.mid) if self._name else None
         image = bgr_to_qimage(frame) if frame is not None else None
+        self.slideshow.set_status("")            # a line on screen answers the question itself
         self.slideshow.show_line(image, line.text, format_duration(line.start), hold)
         self.slideshow.set_waiting(self._waiting_for(line))
         self._shown = line
@@ -474,6 +509,11 @@ class WorkingView(QWidget):
 
     def _refresh_hud(self, eta_only: bool = False) -> None:
         snapshot, row = self._row()
+        # The stage's own line is applied before the early return below: the
+        # phase can change without the ETA changing (a paused run, a run whose
+        # estimate has not moved), and the words on the empty stage must still
+        # follow it.
+        self._refresh_status(snapshot, row)
         now = self._clock()
         kept = self._kept_duration()
         active = row is not None and snapshot is not None and not snapshot.finished and row.state not in (
@@ -501,6 +541,15 @@ class WorkingView(QWidget):
             ticks=ticks,
             shimmer=active and not snapshot.paused,
         )
+
+    def _refresh_status(self, snapshot, row) -> None:
+        """The empty stage's line: only before the first line exists.
+
+        Once one is on screen the stage is either showing its frame or waiting
+        for it, and both of those have their own words ("Loading frame…"); a
+        phase line underneath would be a second, stale answer to the same
+        question."""
+        self.slideshow.set_status(stage_status(snapshot, row) if self._shown is None else "")
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
