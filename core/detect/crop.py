@@ -247,6 +247,23 @@ BASELINE_CLUSTER_MIN_DOMINANT_SIZE = 3
 # the kept union with little to no gap; real noise measured on the
 # reference corpus sat ~2.4 line heights away, comfortably outside this.
 ADJACENT_SINGLETON_MAX_GAP_LINE_HEIGHTS = 1.0
+# A cluster counts as a second subtitle POSITION only when it is shaped like
+# one: its median box width at least this fraction of the dominant cluster's.
+# See _baseline_cluster_union()'s docstring -- measured 1.00 for a genuinely
+# repositioned subtitle, 0.12/0.09 for the narrow background fragments that
+# used to out-vote the subtitle on clip 3, 0.02 for the hand-silhouette stray.
+SECOND_POSITION_MIN_WIDTH_RATIO = 0.5
+# A cluster is only ruled "not a line of this text" -- and therefore safe to
+# leave out without review (FLAG_NARROW_EXCLUDED) -- when it is wrong in BOTH
+# dimensions: narrower than SECOND_POSITION_MIN_WIDTH_RATIO of the dominant
+# cluster's median width AND shorter than this fraction of its median height.
+# Width alone is not enough to rule a line out: a one-character subtitle
+# ("嗯", "好") is narrow but a full line tall, and auto-applying a box that
+# dropped it would silently lose that line. Measured: the background
+# fragments on clip 3 sit at 0.31 and 0.47 of the dominant's median height,
+# random-15's at 0.23, while every real subtitle line is 1.00 (or 2.0 for a
+# merged two-line poly).
+FRAGMENT_MAX_HEIGHT_RATIO = 0.6
 # A single subtitle LINE is about one line height tall. Measured on the two
 # reference clips in test_media/ (see its README.md): every real line poly
 # came out between 0.92x and 1.14x the median poly height, while the false
@@ -279,6 +296,17 @@ TALL_POLY_HEIGHT_RATIO = 1.6
 # compare against: the median would be dominated by whichever shapes
 # happened to be sampled, so a 2-of-2 sample must not filter anything.
 TALL_POLY_MIN_SAMPLES = 3
+# "One line's height" is estimated from the LINE-SHAPED polys only: those at
+# least this fraction of the widest in-band poly's width. A subtitle line is
+# wide by nature -- measured on the three reference clips, every real line
+# came out 0.43-1.00 of the widest in-band poly, while background fragments
+# (a bilibili watermark, small on-screen labels, pieces of character art) sat
+# at 0.02-0.25. Including those fragments in the median is what made clip 3
+# estimate a line at 35px, call its 83-119px subtitles 2.3-3.4x too tall, and
+# drop them -- box None on a file with plainly visible subtitles. 0.5 splits
+# that gap; every ratio from 0.3 to 0.6 produces the same drops on all three
+# clips. See _tall_poly_decision().
+LINE_POPULATION_MIN_WIDTH_RATIO = 0.5
 UNIFORM_START_FRAC = 0.40
 UNIFORM_END_FRAC = 0.60
 UNIFORM_STEP_SEC = 0.5
@@ -323,6 +351,12 @@ FLAG_MULTIPLE_POSITIONS = "multiple-positions?"     # a second baseline cluster 
                                                      # missing line -- see _baseline_cluster_union())
 FLAG_OUTLIER_DISCARDED = "outlier-discarded?"       # a single hit at a baseline nothing else shared
                                                      # was excluded from the union -- never silently
+FLAG_NARROW_EXCLUDED = "narrow-excluded"            # a cluster was left out because its median box is
+                                                     # too narrow to be a line of the same text (under
+                                                     # SECOND_POSITION_MIN_WIDTH_RATIO of the dominant
+                                                     # cluster's). Informational: measured, not doubted --
+                                                     # the excluded boxes are pieces of art and chrome
+                                                     # (see _baseline_cluster_union()).
 FLAG_CANCELLED = "cancelled"                        # cancel_check cut a round short -- composed
                                                      # on every round it happens to, alongside
                                                      # whatever that round's own flag was (if any);
@@ -353,7 +387,8 @@ FLAG_SHAPE_EXCLUDED = "shape-excluded"              # the same exclusion, but ev
 
 # Which flags leave a box safe to apply without review -- see
 # CropResult.auto_applicable for the classification of every flag.
-INFORMATIONAL_FLAGS = frozenset({FLAG_NO_SPEECH, FLAG_SPEECH_PROBES_EXHAUSTED, FLAG_SHAPE_EXCLUDED})
+INFORMATIONAL_FLAGS = frozenset({FLAG_NO_SPEECH, FLAG_SPEECH_PROBES_EXHAUSTED, FLAG_SHAPE_EXCLUDED,
+                                 FLAG_NARROW_EXCLUDED})
 BLOCKING_FLAGS = frozenset({
     FLAG_TOP_POSITIONED, FLAG_CEILING_EXCEEDED, FLAG_LOW_AGREEMENT, FLAG_STATIC_CONTENT,
     FLAG_WATERMARK_UNCERTAIN, FLAG_MULTIPLE_POSITIONS, FLAG_OUTLIER_DISCARDED, FLAG_CANCELLED,
@@ -491,6 +526,7 @@ class CropResult:
         | static-content?         | kept    | blocking      | Same extent in every sample over too short a span to rule out a logo or watermark. |
         | multiple-positions?     | kept    | blocking      | A second baseline cluster (a repositioned subtitle, or a lone adjacent line) was folded into the union: the box may be inflated or span two positions. |
         | outlier-discarded?      | kept    | blocking      | A hit at a baseline nothing else shared was left out. Noise or a once-seen subtitle elsewhere -- the code cannot tell, and if it was a subtitle the box misses it. |
+        | narrow-excluded         | kept    | informational | A cluster was left out because it is too narrow to be a line of the same text (under SECOND_POSITION_MIN_WIDTH_RATIO of the dominant cluster's median width). Measured on clip 3: the excluded boxes were 21-114px fragments of art, chrome and a watermark against 400-464px subtitle lines. |
         | shape-rejected?         | kept    | blocking      | Detections far taller than a line that did not end on the subtitle baseline were left out, and at least one of them overlapped the box -- so the box may be missing part of that text block. See _drop_tall_polys()/_shape_rejection_clear(). |
         | shape-excluded          | kept    | informational | The same exclusion, but every dropped detection sat entirely ABOVE the box: it is not a line the box covers, and at over TALL_POLY_HEIGHT_RATIO line heights it is not a subtitle line at all (measured: a hand silhouette, a vertical name-plate column). The box is what it would have been without the false positive. |
         | cancelled               | partial | blocking      | Probing was cut short; the box is from partial evidence and may be clipped. |
@@ -953,12 +989,62 @@ def _baseline_cluster_union(extents: list[tuple[float, float, float, float] | No
     hit: the pair alone (size 2) can't clear the dominant-size gate any
     more safely than the singleton can, so neither gets excluded until
     real evidence (the SAME baseline recurring this many times) exists.
+
+    The dominant cluster is the one carrying the most TEXT, not the one
+    with the most members: `members * median width`. Member count alone
+    answers "which baseline did the detector keep hitting", and that is
+    not the same question. Measured on test_media/test_video_3.mp4 (1920
+    x 1080, band 0.55, 13 probes): the most-hit baseline was a cluster of
+    six background fragments 25-114px wide (a bilibili watermark, small
+    on-screen labels), which won a pure count 6 to 3 against the real
+    subtitle's three 400-464px lines -- and the union of those fragments
+    is what tripped MAX_CROP_HEIGHT_FRAC and returned box=None on a file
+    whose subtitles are plainly visible. By text mass the same evidence
+    ranks the subtitle first (3 x 464 = 1392 against 6 x 56 = 336 and
+    3 x 41 = 123), and the box becomes (288, 952, 1344, 125), which
+    covers the subtitle's own rows (y 955-1074) exactly.
+
+    A second cluster is folded in when it is at least
+    SECOND_POSITION_MIN_WIDTH_RATIO as wide as the dominant one -- i.e.
+    when it is shaped like a subtitle line too, so a genuinely
+    repositioned subtitle (same width, different baseline) still counts
+    as one, while a cluster of narrow fragments does not. Measured: the
+    repositioned-subtitle geometry in
+    test_second_cluster_with_multiple_members_is_included folds at a
+    width ratio of 1.00, the fragments above sit at 0.12 and 0.09, and
+    the hand-silhouette stray in
+    test_slay_stray_hit_geometry_stays_rejected_after_adjacency_fix at
+    0.02. Below that ratio the cluster is left out and flagged, never
+    dropped silently.
+
+    Being left out is INFORMATIONAL only when the cluster is also too
+    SHORT to be a line of this text (FRAGMENT_MAX_HEIGHT_RATIO): a piece of
+    art or chrome is both narrow and short, whereas a one-character
+    subtitle is narrow but a full line tall. Measured on clip 3, the
+    fragments are 0.31 and 0.47 of the dominant cluster's median height
+    and random-15's is 0.23, while every real subtitle line is 1.00 (2.0
+    for a merged two-liner). A narrow-but-line-height cluster keeps the
+    blocking FLAG_OUTLIER_DISCARDED, because dropping a real line must
+    still reach review.
     """
     baseline_items = [(i, extents[i][3]) for i in accepted_idx]  # extents[i][3] == max_y (bottom edge)
     tolerance = frame_h * BASELINE_CLUSTER_TOLERANCE_FRAC
     clusters = _cluster_by_baseline(baseline_items, tolerance)
-    clusters.sort(key=len, reverse=True)
-    dominant = clusters[0]
+
+    # Rank by text mass, then by member count, then by the LOWEST baseline
+    # (a subtitle sits at the bottom of frame far more often than a sign
+    # does), then by baseline value so ties are stable run to run.
+    measured = []
+    for cluster in clusters:
+        widths = sorted(extents[i][2] - extents[i][0] for i in cluster)
+        heights = sorted(extents[i][3] - extents[i][1] for i in cluster)
+        median_width = widths[len(widths) // 2]
+        median_height = heights[len(heights) // 2]
+        baselines = [extents[i][3] for i in cluster]
+        measured.append((len(cluster) * median_width, len(cluster),
+                         median(baselines), cluster, median_width, median_height))
+    measured.sort(key=lambda item: (-item[0], -item[1], item[2]))
+    _mass, _count, _baseline, dominant, dominant_width, dominant_height = measured[0]
 
     if len(dominant) < BASELINE_CLUSTER_MIN_DOMINANT_SIZE:
         # Not enough repeated evidence for any single position yet --
@@ -972,8 +1058,10 @@ def _baseline_cluster_union(extents: list[tuple[float, float, float, float] | No
         dominant_bottom = max(extents[i][3] for i in dominant)
         line_height = median(extents[i][3] - extents[i][1] for i in dominant)
         adjacency_limit = line_height * ADJACENT_SINGLETON_MAX_GAP_LINE_HEIGHTS
-        for cluster in clusters[1:]:
-            if len(cluster) >= 2:
+        for _mass, _count, _baseline, cluster, median_width, median_height in measured[1:]:
+            line_shaped = (median_width >= dominant_width * SECOND_POSITION_MIN_WIDTH_RATIO
+                           or median_height >= dominant_height * FRAGMENT_MAX_HEIGHT_RATIO)
+            if line_shaped and len(cluster) >= 2:
                 kept_idx.extend(cluster)
                 position_flag = _compose_flag(position_flag, FLAG_MULTIPLE_POSITIONS)
                 continue
@@ -985,9 +1073,14 @@ def _baseline_cluster_union(extents: list[tuple[float, float, float, float] | No
                 gap = s_top - dominant_bottom
             else:
                 gap = 0.0  # overlaps the dominant union already
-            if gap <= adjacency_limit:
+            if line_shaped and gap <= adjacency_limit:
                 kept_idx.append(j)
                 position_flag = _compose_flag(position_flag, FLAG_MULTIPLE_POSITIONS)
+            elif not line_shaped:
+                # Neither as wide nor as tall as a line of this text: a piece
+                # of art or chrome, not a dropped subtitle line. See
+                # FLAG_NARROW_EXCLUDED.
+                position_flag = _compose_flag(position_flag, FLAG_NARROW_EXCLUDED)
             else:
                 position_flag = _compose_flag(position_flag, FLAG_OUTLIER_DISCARDED)
 
@@ -1004,22 +1097,45 @@ def _tall_poly_decision(polys_per_frame, frame_h: float, cutoff_frac: float,
     Returns (parsed_frames, tall_limit, baseline, tolerance, line_height).
     Factored out so the filtering itself and the flag's severity test
     (_shape_rejection_clear) read the SAME decision and cannot drift apart.
+
+    "One line's height" is the median height of the LINE-SHAPED polys only --
+    those at least LINE_POPULATION_MIN_WIDTH_RATIO as wide as the widest
+    in-band poly -- falling back to every in-band poly when too few qualify.
+    Taking it from every in-band box, as this did first, lets background
+    fragments out-vote the text: measured on test_media/test_video_3.mp4
+    (1920x1080, band 0.55) nine of the twelve in-band boxes were 19-47px
+    pieces of art and chrome, so "a line" came out 35px and the real
+    subtitle's three 83-119px lines were then 2.3-3.4x that limit and got
+    DROPPED as false positives -- the box went to None on a file whose
+    subtitles are plainly visible. Restricted to line-shaped polys the
+    population is those same three lines, the estimate becomes 84px, and the
+    only thing dropped is a 114x172 background figure.
+
+    The ratio is 0.5 because a subtitle line is wide by nature: the widest
+    in-band poly on each reference clip is a subtitle line, and every real
+    line measured at 0.43-1.00 of it, while the fragments sat at 0.02-0.25.
+    Anything between 0.3 and 0.6 gives identical drops on all three clips.
     """
     cutoff_y = frame_h * cutoff_frac
     parsed_frames: list[list[tuple[object, tuple[float, float, float, float, float] | None]]] = []
-    inband_heights: list[float] = []
+    inband: list[tuple[float, float, float, float, float]] = []
     for polys in polys_per_frame:
         entries = []
         for poly in polys:
             parsed = _poly_extent(poly)
             entries.append((poly, parsed))
             if parsed is not None and parsed[4] >= cutoff_y:
-                inband_heights.append(parsed[3] - parsed[1])
+                inband.append(parsed)
         parsed_frames.append(entries)
 
-    if len(inband_heights) < TALL_POLY_MIN_SAMPLES:
+    if len(inband) < TALL_POLY_MIN_SAMPLES:
         return None
-    line_height = median(inband_heights)
+    widest = max(parsed[2] - parsed[0] for parsed in inband)
+    population = [parsed for parsed in inband
+                  if parsed[2] - parsed[0] >= widest * LINE_POPULATION_MIN_WIDTH_RATIO]
+    if len(population) < TALL_POLY_MIN_SAMPLES:
+        population = inband
+    line_height = median(parsed[3] - parsed[1] for parsed in population)
     if line_height <= 0:
         return None
     tall_limit = line_height * TALL_POLY_HEIGHT_RATIO

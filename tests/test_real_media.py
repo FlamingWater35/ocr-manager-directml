@@ -49,6 +49,9 @@ from core.detect import vad
 MEDIA = Path(__file__).resolve().parent.parent / "test_media"
 LONG = MEDIA / "test_video.mkv"
 SHORT = MEDIA / "test_video_2.mp4"
+# 1920x1080, 30 fps, 167.8 s. Its bottom band holds the subtitle AND a set of
+# background detections -- see CLIP3_BOX.
+THIRD = MEDIA / "test_video_3.mp4"
 # The embedded track is extracted on demand rather than checked in (the clips
 # are git-ignored, and the extraction is a one-liner -- see test_media/README.md).
 # Either place is accepted: next to the clips, or in the scratch folder the
@@ -56,12 +59,21 @@ SHORT = MEDIA / "test_video_2.mp4"
 EMBEDDED_CANDIDATES = (MEDIA / "embedded_eng.ass",
                        Path(__file__).resolve().parent.parent / ".tmp" / "embedded_eng.ass")
 
-# Measured on the two clips, to the nearest pixel. The boxes are not tight
+# Measured on the three clips, to the nearest pixel. The boxes are not tight
 # around the glyphs: CROP_VERTICAL_PADDING and the baseline clustering widen
 # them, which is intended (a threshold applied to a wider band is harmless;
 # clipping a line is not).
 LONG_BOX = (576, 1428, 2688, 153)
 SHORT_BOX = (576, 1398, 2688, 160)
+# Clip 3 is the one that exposed the counting bug: the subtitle's three lines
+# are 400-464px wide at baselines 1056-1074, while nine background fragments
+# (a bilibili watermark, small labels, pieces of art) 21-114px wide sit at
+# baselines 656-858. Ranking clusters by MEMBER COUNT made the fragments win
+# 6 to 3 and their union tripped MAX_CROP_HEIGHT_FRAC, so this clip returned
+# box=None with "ceiling-exceeded+multiple-positions?+shape-rejected?" on a
+# file whose subtitles are plainly visible. The box below is what ranking by
+# text mass produces, and it covers rows 955-1074 exactly.
+CLIP3_BOX = (288, 952, 1344, 125)
 BOX_TOLERANCE_PX = 12
 
 pytestmark = [
@@ -128,6 +140,32 @@ def test_the_short_clip_gets_a_crop_box_from_more_than_one_frame(engines):
     assert result.auto_applicable, f"flagged {result.flagged!r}"
 
 
+def test_the_third_clip_gets_a_crop_box_despite_the_background_in_its_band(engines):
+    """The clip that exposed counting members instead of measuring text.
+
+    Nine background fragments in the bottom band out-number the subtitle's
+    three lines 6-to-3 by baseline cluster, and the union of the fragments is
+    taller than MAX_CROP_HEIGHT_FRAC, so this returned box=None before the
+    text-mass ranking. It must now find the box AND be sure enough to apply
+    it: the fragments are both narrower and shorter than a line of the
+    subtitle, which is a measurement rather than a doubt (narrow-excluded).
+    """
+    if not THIRD.exists():
+        pytest.skip("test_media/test_video_3.mp4 is not present")
+    det, _ocr = engines
+    duration, _fps = ocr_view.video_timing(str(THIRD))
+
+    result = C.detect_crop(str(THIRD), duration, det, [], {}, None)
+
+    assert result.box is not None, f"flagged {result.flagged!r}"
+    assert _near(result.box, CLIP3_BOX), f"got {result.box}"
+    assert result.auto_applicable, f"flagged {result.flagged!r}"
+    # The box must cover the subtitle's own rows and not reach the fragments.
+    x, y, w, h = result.box
+    assert y <= 955 and y + h >= 1074, f"box {result.box} does not cover rows 955-1074"
+    assert y > 858, f"box {result.box} was inflated up to the background art"
+
+
 # --------------------------------------------------------------------------
 # Brightness
 # --------------------------------------------------------------------------
@@ -157,6 +195,39 @@ def test_the_short_clip_gets_a_real_brightness_threshold(engines):
     assert result.auto_applicable, f"flagged {result.flagged!r}"
     assert result.plateau is not None
     assert 200 <= result.value <= 255, f"value {result.value}"
+
+
+def test_the_third_clip_gets_a_real_brightness_threshold(engines):
+    """Clip 3's subtitles are white with a heavy black outline over bright,
+    busy art. The measured value is 247 -- at the top of the 200-255 band the
+    other two clips occupy, which is what "the glyphs are the brightest thing
+    in the band" looks like.
+
+    It is NOT auto-applicable, and that is correct rather than a shortfall:
+    the plateau is (247, 247), one step wide, so `narrow-plateau?` is raised
+    because no safe margin exists below it (PICK_BELOW_TOP is 20). A
+    hand-check on the clip agrees -- 247 keeps the white glyphs and drops the
+    art -- but the detector cannot know that from a single-step plateau, so it
+    asks for review. Pinning that is more useful than asserting the value is
+    trusted.
+    """
+    if not THIRD.exists():
+        pytest.skip("test_media/test_video_3.mp4 is not present")
+    det, ocr = engines
+    duration, _fps = ocr_view.video_timing(str(THIRD))
+
+    crop = C.detect_crop(str(THIRD), duration, det, [], {}, None)
+    result = B.detect_brightness(str(THIRD), crop.box, None, det, ocr, None, None)
+
+    assert result.seed >= B.IMPLAUSIBLE_SEED, f"seed {result.seed} was rejected"
+    assert B.FLAG_COLOURED_TEXT not in (result.flagged or "")
+    assert result.plateau is not None
+    assert 200 <= result.value <= 255, f"value {result.value}"
+    # A one-step plateau cannot be trusted without review; that must stay
+    # blocking rather than be waved through as a wide margin it does not have.
+    assert result.plateau[1] - result.plateau[0] < B.PICK_BELOW_TOP
+    assert B.FLAG_NARROW_PLATEAU in (result.flagged or "")
+    assert not result.auto_applicable
 
 
 # --------------------------------------------------------------------------

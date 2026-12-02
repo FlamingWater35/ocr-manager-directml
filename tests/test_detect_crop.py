@@ -575,7 +575,15 @@ def test_slay_stray_hit_geometry_stays_rejected_after_adjacency_fix():
     assert union is not None
     assert union[1] >= 970, f"a genuinely distant stray hit must stay rejected: {union}"
     assert position_flag is not None
-    assert crop.FLAG_OUTLIER_DISCARDED in position_flag
+    # Either reason is correct here and both are true of this hit: it is far
+    # from the dominant baseline AND (18px against a 1100px line) far too
+    # narrow to be a line of the same text. The narrowness test runs first
+    # because it is the stronger statement -- it does not depend on a tuned
+    # distance -- so this reports narrow-excluded rather than
+    # outlier-discarded. What the test exists to pin is that the hit stays
+    # OUT of the union, which the assertion above holds.
+    assert (crop.FLAG_OUTLIER_DISCARDED in position_flag
+            or crop.FLAG_NARROW_EXCLUDED in position_flag), position_flag
 
     box = crop.aggregate_box(polys_per_frame, FRAME, 0.55, None, sample_times=times)
     assert box is not None
@@ -1485,6 +1493,21 @@ def _module_flags():
     return {value for name, value in vars(crop).items() if name.startswith("FLAG_")}
 
 
+def test_every_crop_flag_has_copy_for_the_inspector():
+    """A flag with no copy is shown to the user as its raw token
+    ("shape-rejected?"), which is a bug the panel cannot report on its own.
+    app/state_text.py is where the wording lives; this is the check that a new
+    flag gets some."""
+    from app import state_text
+
+    missing = sorted(flag for flag in _module_flags()
+                     if flag not in state_text._CROP_FLAG_TEXT)
+    assert not missing, f"no user-facing copy for {missing}"
+    # And the copy must not just be the token echoed back.
+    for flag in _module_flags():
+        assert state_text._CROP_FLAG_TEXT[flag] != flag
+
+
 def test_every_crop_flag_is_classified_as_informational_or_blocking():
     """A flag added later must be classified on purpose, not default into
     either set by omission."""
@@ -1496,9 +1519,12 @@ def test_every_crop_flag_is_classified_as_informational_or_blocking():
     # two reference clips' dropped detections are a hand silhouette and a
     # vertical name-plate column). Its blocking sibling, shape-rejected?, is
     # the case where a dropped detection overlaps the box, which could have
-    # clipped the text block the box covers.
+    # clipped the text block the box covers. narrow-excluded is the same kind
+    # of statement one step earlier: a cluster whose median box is a fraction
+    # of the dominant cluster's width is not a line of that text.
     assert crop.INFORMATIONAL_FLAGS == {
         crop.FLAG_NO_SPEECH, crop.FLAG_SPEECH_PROBES_EXHAUSTED, crop.FLAG_SHAPE_EXCLUDED,
+        crop.FLAG_NARROW_EXCLUDED,
     }
 
 
@@ -1892,3 +1918,169 @@ def test_the_floor_does_not_move_the_window_off_centre():
         assert start <= end
         if duration * 0.2 < crop.PROBE_WINDOW_MIN_SPAN_SEC:
             assert (start + end) / 2 == pytest.approx(0.5)
+
+
+# --------------------------------------------------------------------------
+# Clip 3: the subtitle must win against the background it shares the band with
+#
+# test_media/test_video_3.mp4 (1920x1080) is the case that motivated the
+# text-mass ranking and the line-shaped population. Its bottom 55% band holds
+# BOTH the subtitle (three 400-464px lines, baselines 1056-1074) and a set of
+# background detections: a bilibili watermark, small on-screen labels and
+# pieces of character art, in six boxes 25-114px wide at baselines 656-858.
+# Counting members made the fragments win 6 to 3, and their union (0, 542,
+# 1758, 858) tripped MAX_CROP_HEIGHT_FRAC, so auto-crop returned None on a
+# file whose subtitles are plainly visible. Measured before the fix:
+# box=None, flagged 'ceiling-exceeded+multiple-positions?+shape-rejected?'.
+# --------------------------------------------------------------------------
+
+CLIP3_FRAGMENTS = [
+    _poly(1486, 831, 1507, 858),   # 21px wide, baseline 858
+    _poly(544, 693, 605, 719),     # 61px, baseline 719
+    _poly(37, 698, 70, 716),       # 33px, baseline 716
+    _poly(1696, 773, 1744, 820),   # 48px, baseline 820
+    _poly(0, 678, 25, 700),        # 25px, baseline 700
+    _poly(527, 657, 580, 680),     # 53px, baseline 680
+    _poly(543, 656, 599, 686),     # 56px, baseline 686
+    _poly(1717, 795, 1758, 835),   # 41px, baseline 835
+    _poly(1251, 542, 1365, 714),   # 114px, baseline 714
+]
+CLIP3_SUBTITLE = [
+    _poly(765, 955, 1165, 1074),   # 400px wide, baseline 1074
+    _poly(727, 974, 1191, 1056),   # 464px, baseline 1056
+    _poly(727, 972, 1191, 1056),   # 464px, baseline 1056
+]
+
+
+def _clip3_frames():
+    """The 13 probe frames of clip 3's speech window, in probe order, as
+    (subtitle polys, fragment polys) pairs -- the measured shapes, not
+    hand-picked ones."""
+    return [
+        [[], [CLIP3_FRAGMENTS[0]]],
+        [CLIP3_SUBTITLE[0:1], []],
+        [[], []],
+        [[], [CLIP3_FRAGMENTS[1]]],
+        [[], [CLIP3_FRAGMENTS[2]]],
+        [CLIP3_SUBTITLE[1:2], []],
+        [[], [CLIP3_FRAGMENTS[3]]],
+        [[], [CLIP3_FRAGMENTS[4]]],
+        [[], [CLIP3_FRAGMENTS[8]]],
+        [CLIP3_SUBTITLE[2:3], []],
+        [[], [CLIP3_FRAGMENTS[5]]],
+        [[], [CLIP3_FRAGMENTS[6]]],
+        [[], [CLIP3_FRAGMENTS[7]]],
+    ]
+
+
+def test_the_most_hit_baseline_is_not_the_subtitle_on_clip_3():
+    """Pins the failure itself: by member count the fragments win, which is
+    exactly why count cannot be the ranking rule."""
+    frames = _clip3_frames()
+    polys_per_frame = [sub + frag for sub, frag in frames]
+
+    extents = crop._per_frame_extents(polys_per_frame, FRAME[1], 0.55)
+    accepted = [i for i, e in enumerate(extents) if e is not None]
+    clusters = crop._cluster_by_baseline(
+        [(i, extents[i][3]) for i in accepted], FRAME[1] * crop.BASELINE_CLUSTER_TOLERANCE_FRAC)
+    clusters.sort(key=len, reverse=True)
+
+    assert len(clusters[0]) > len(clusters[1]), (
+        "the fragments' cluster must out-count the subtitle's for this test to mean anything")
+    assert len(clusters[0]) == 6 and len(clusters[1]) == 3
+
+
+def test_clip_3_gets_a_box_covering_its_subtitle():
+    """The fix, end to end on the measured shapes: the box exists, covers the
+    subtitle's own rows, and does not reach the fragments above it."""
+    frames = _clip3_frames()
+    polys_per_frame = [sub + frag for sub, frag in frames]
+    times = [68.27, 86.21, 87.43, 88.39, 90.03, 90.81, 92.33, 93.47, 94.45,
+             95.65, 96.73, 99.83, 83.39]
+
+    box = crop.aggregate_box(polys_per_frame, FRAME, 0.55, None, sample_times=times)
+
+    assert box is not None, "clip 3's subtitle is plainly visible; a None box is the bug"
+    x, y, w, h = box
+    assert w == int(FRAME[0] * crop.CROP_WIDTH_FRACTION)
+    assert x == (FRAME[0] - w) // 2
+    assert y <= 955, f"the box must reach the subtitle's top row (955px): {box}"
+    assert y + h >= 1074, f"the box must reach the subtitle's baseline (1074px): {box}"
+    # Nothing from the fragment band (baselines 656-858) may pull the top up.
+    assert y > 858, f"the box must not be inflated up to the background art: {box}"
+
+
+def test_clip_3_ranks_by_text_mass_not_member_count():
+    """The rule itself, stated as a property: a cluster carrying more total
+    text width outranks one with more members but less text."""
+    frames = _clip3_frames()
+    polys_per_frame = [sub + frag for sub, frag in frames]
+    times = [float(i) for i in range(len(frames))]
+
+    union, kept_idx, _watermark, position_flag = crop._union_extent_detailed(
+        polys_per_frame, FRAME[1], 0.55, times)
+
+    assert union is not None
+    # The subtitle's three frames (indices 1, 5, 9) are the kept set.
+    assert sorted(kept_idx) == [1, 5, 9], kept_idx
+    assert union[1] <= 955 and union[3] >= 1074
+    # The fragments were left out for a stated reason, not silently.
+    assert position_flag is not None
+    assert crop.FLAG_NARROW_EXCLUDED in position_flag
+
+
+def test_narrow_excluded_is_informational_so_the_box_still_applies():
+    """A measured exclusion is not a doubt: the user should not have to
+    review a box the detector is sure about."""
+    box = (288, 952, 1344, 125)
+    result = crop.CropResult(box=box, flagged=crop.FLAG_NARROW_EXCLUDED)
+
+    assert result.auto_applicable
+    assert crop.FLAG_NARROW_EXCLUDED in crop.INFORMATIONAL_FLAGS
+    assert crop.FLAG_NARROW_EXCLUDED not in crop.BLOCKING_FLAGS
+    assert not crop.CropResult(box=box, flagged=crop.FLAG_OUTLIER_DISCARDED).auto_applicable
+
+
+def test_a_line_shaped_second_position_is_still_folded_in():
+    """The narrow test must not disable the repositioned-subtitle case: a
+    cluster of full-width lines at a different baseline still counts."""
+    normal = [_poly(400, 980, 1500, 1030)]      # 1100px wide, baseline 1030
+    moved = [_poly(400, 850, 1500, 900)]        # 1100px wide, baseline 900
+    polys_per_frame = [normal] * 8 + [moved] * 2
+    times = [float(t) for t in range(10)]
+
+    union, _agreed, _watermark, position_flag = crop._union_extent(
+        polys_per_frame, FRAME[1], 0.55, times)
+
+    assert union is not None
+    assert union[1] <= 850, f"a full-width second position must be folded in: {union}"
+    assert crop.FLAG_MULTIPLE_POSITIONS in (position_flag or "")
+    assert crop.FLAG_NARROW_EXCLUDED not in (position_flag or "")
+
+
+def test_the_line_height_population_is_the_line_shaped_polys_only():
+    """_tall_poly_decision()'s estimate: with nine narrow fragments and three
+    real lines in band, "one line" is the lines' 84px median, not the
+    fragments' 35px one. That estimate is what decides which boxes get
+    dropped as too tall, so it must not be taken from the fragments."""
+    frames = _clip3_frames()
+    polys_per_frame = [sub + frag for sub, frag in frames]
+
+    decision = crop._tall_poly_decision(polys_per_frame, FRAME[1], 0.55)
+
+    assert decision is not None
+    _parsed, tall_limit, _baseline, _tolerance, line_height = decision
+    # The three subtitle lines are 83-119px tall; their median is 84px.
+    assert 80 <= line_height <= 90, f"line height came from the fragments: {line_height}"
+    assert tall_limit == pytest.approx(line_height * crop.TALL_POLY_HEIGHT_RATIO)
+    assert tall_limit > 119, "the real subtitle lines must not exceed the tall limit"
+
+
+def test_a_tall_false_positive_is_still_dropped_with_the_new_population():
+    """The filter must keep doing its original job on the same evidence."""
+    frames = _clip3_frames()
+    polys_per_frame = [sub + frag for sub, frag in frames]
+
+    _filtered, dropped = crop._drop_tall_polys(polys_per_frame, FRAME[1], 0.55)
+
+    assert dropped == 1, "the 114x172 background figure must still be dropped"

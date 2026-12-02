@@ -382,7 +382,7 @@
    "auto_applicable": {"type": "bool", "value": false},
    "box": {"type": "tuple", "value": [288, 898, 1344, 138]},
    "envelope": {"type": "tuple", "value": [263, 901, 1366, 132]},
-   "flagged": {"type": "str", "value": "cancelled+outlier-discarded?"},
+   "flagged": {"type": "str", "value": "cancelled+narrow-excluded"},
    "frame_size": {"type": "tuple", "value": [1920, 1080]},
    "hit_pts": {"type": "list", "value": [45.082, 51.797, 52.434, 56.086, 57.94, 58.386, 59.873, 62.226, 62.894, 63.599, 64.556, 65.755]},
    "probes_used": {"type": "int", "value": 15},

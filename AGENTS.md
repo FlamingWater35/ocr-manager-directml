@@ -204,8 +204,8 @@ test as the specification and read it before you work around it.
 
 ## Real-world test media (`test_media/`, git-ignored)
 
-The project keeps two real 4K clips in `test_media/`, with a competitor's OCR
-output beside each. **Read this before comparing any subtitle file in there.**
+The project keeps three real clips in `test_media/`, with a reference subtitle
+file beside each. **Read this before comparing any subtitle file in there.**
 
 | File | What it is |
 |---|---|
@@ -213,6 +213,8 @@ output beside each. **Read this before comparing any subtitle file in there.**
 | `test_video.ass` | 102 Chinese lines. **VideOCR Recreated's OCR output — not truth.** |
 | `test_video_2.mp4` | 17.5 s, HEVC Main, 3840×1608. **No embedded subtitle stream.** |
 | `test_video_2.zh.ass` | 11 Chinese lines (8 dialogue + 3 `{\pos(...)}` labels). VideOCR Recreated's output. |
+| `test_video_3.mp4` | 167.8 s, HEVC Main, **1920×1080**, 30 fps. **No embedded subtitle stream.** White glyphs with a heavy black outline over bright, busy art. |
+| `test_video_3.ass` | 81 dialogue lines, 1920×1080. A human-typed transcript (the owner's), so text and timing are close to truth; a few lines repeat and one or two spellings are loose (`chovy` is correct). |
 
 **The embedded English track in `test_video.mkv` is the ground truth** for that
 clip's text and timings — it was written by hand in Aegisub, so it is what a
@@ -222,6 +224,20 @@ they disagree, the embedded track wins; a line VideOCR Recreated missed is a
 recall failure to investigate, and a line it invented is a precision failure.
 `test_video_2.zh.ass` is the short clip's only subtitle, so it is a sample of
 expected label output rather than verified text.
+
+`test_video_3.ass` is the best text reference the project has: it is a
+transcript rather than a competitor's output, and it is 1080p so a full pass
+takes ~90 s instead of hours. Compare against it by **style** (a `Label` cue and
+a `Dialogue` cue routinely share a moment, so matching on time alone scores a
+dialogue line against a name plate). Measured with the detected box
+(288, 952, 1344, 125) and the default `small` tier: 70 of 81 cues exact, mean
+similarity 0.978, 82 cues produced. Its known residual errors are the
+recogniser's, not the pipeline's: a line-final `了` reads as `7` on six lines
+(the glyph genuinely looks like one at 1080p — verified at 4× zoom, unchanged
+by any crop width or `Rec.rec_img_shape`), and `了` is sometimes dropped. The
+`medium` tier fixes most of the `了` misreads (77/81 exact) but costs 3.5× the
+time and is *worse* on `test_video_2`'s labels, which is why `small` stays the
+default.
 
 Re-extract the reference track with
 `bin\ffmpeg.exe -y -i test_media\test_video.mkv -map 0:s:0 -c:s copy out.ass`.
