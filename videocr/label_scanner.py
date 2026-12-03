@@ -141,6 +141,17 @@ class LabelScanner:
     # minutes of label-dense 4K; frames past it are fetched by PTS instead.
     PHASE15_RETAIN_BUDGET_BYTES = 512 * 1024 * 1024
 
+    # An over-long cluster is skipped by phase 3 only when it is ALSO this
+    # continuous -- present in at least this fraction of the frames its span
+    # was sampled at. See _phase3_ocr_and_segment(): at this density there is
+    # no gap inside the span for phase 4's outward scan to stop at, so the
+    # refined duration cannot fall back inside label_max_duration, and the
+    # readings were going to be discarded anyway. Measured on
+    # test_media/test_video_3.mp4: the corner watermark sits at 0.973 and is
+    # safely skipped, while a real 11.5 s group at 0.417 and a 5.5 s one at
+    # 0.917 are both kept (skipping the 0.417 group lost a real 3.3 s label).
+    CONTINUOUS_MIN_DENSITY = 0.95
+
     def __init__(self, video_path, fps, width, height, num_frames, crop_x, crop_y, crop_width, crop_height, label_min_duration=1.0, label_max_duration=5.0, conf_threshold=95, conf_threshold_min=75, brightness_threshold=None, label_mask_crops=None):
         self.video_path = video_path
         self.fps = fps
@@ -1380,6 +1391,51 @@ class LabelScanner:
         ocr_clusters = self._cluster_groups_for_ocr(groups)
         # Map each group to its original index via identity
         group_to_idx = {id(g): i for i, g in enumerate(groups)}
+
+        # Drop clusters that cannot yield a label however they are sampled.
+        #
+        # A cluster is sampled across its whole span, so one that spans most
+        # of the file costs most of phase 3's budget. The top-right corner
+        # watermark on a 1080p clip is exactly that: detected in 327 of 336
+        # sampled frames and grouped into a single span covering the entire
+        # 167.8 s file. It alone was 336 of phase 3's 401 samples (84 %) and
+        # a large share of its 75 s, and phase 4 discarded every reading.
+        #
+        # The condition is deliberately narrow -- over-long AND near-continuous
+        # -- because being over-long alone is NOT enough. Phase 4 refines a
+        # segment by scanning outward for where the box is present, and for a
+        # group with real gaps inside its span that scan stops early and
+        # shortens the segment into the window: measured on the same clip, an
+        # 11.5 s group at density 0.417 refined to 11.53 s (dropped), but
+        # skipping it lost a real 3.3 s label that phase 4 had kept. At
+        # density >= CONTINUOUS_MIN_DENSITY there is no gap inside the span
+        # for the scan to stop at, so the refined duration cannot fall below
+        # the span -- verified end to end on that clip: the output was
+        # byte-identical with the watermark cluster skipped, for 336 fewer
+        # OCR calls.
+        kept_clusters = []
+        skipped = 0
+        for cluster in ocr_clusters:
+            first_pts = min(g["first_pts"] for g in cluster)
+            last_pts = max(g["last_pts"] for g in cluster)
+            span = last_pts - first_pts
+            if span > self.label_max_duration:
+                samples = max(1, int(span / self.SAMPLE_INTERVAL_SECONDS) + 1)
+                observations = sum(len(g["observations"]) for g in cluster)
+                density = observations / samples
+                if density >= self.CONTINUOUS_MIN_DENSITY:
+                    skipped += samples
+                    logger.debug(
+                        "labels: skipping a %.2fs cluster (%.2f-%.2f) at density %.3f -- "
+                        "present in nearly every sampled frame, so phase 4 cannot shorten "
+                        "it below label_max_duration=%.2fs; %d sample(s) saved",
+                        span, first_pts, last_pts, density, self.label_max_duration, samples)
+                    continue
+            kept_clusters.append(cluster)
+        ocr_clusters = kept_clusters
+        if skipped:
+            logger.debug("labels: phase 3 skipped %d sample(s) in continuous over-long clusters",
+                         skipped)
 
         # Count total OCR samples for progress
         total_samples = 0
