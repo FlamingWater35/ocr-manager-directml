@@ -549,6 +549,21 @@ class ProjectController(QObject):
         """Where a run writes `name`'s finished subtitles (the layout's rule)."""
         return layout_of(self._require()[0]).output_path(name)
 
+    def video_path(self, name: str) -> str:
+        """The video file `name` names, as an absolute path ("" when the project
+        is closed).
+
+        The built-in player and any preview need this, and views may not
+        resolve it themselves: the layout owns the rule, and an episode's
+        video sits in its own folder while a folder project's sits in the
+        folder's. Getting that wrong would point the player at a file that is
+        not there, which reads as "the player is broken".
+        """
+        project = self._project
+        if project is None:
+            return ""
+        return os.path.join(layout_of(project).video_dir, name)
+
     def output_label(self, name: str) -> str:
         """output_path relative to the video's directory, for messages:
         "zh/EP01.zh.ass", or "EP01.zh.ass" without the subfolder."""

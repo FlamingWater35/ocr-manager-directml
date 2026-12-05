@@ -28,6 +28,18 @@ Left/Right move the selection (wrapping at the ends), and a click moves the
 focus as well as the fill. That last part is not cosmetic -- with the fill
 and the ring on different tabs, two tabs looked active at once, which is the
 defect `tests/ui/test_stage_tabs.py` pins.
+
+Why the tab strip can shrink
+    A tab button's minimum width is its label, so every tab title used to be a
+    floor under the window's own width: the head is the tab buttons plus the
+    current tab's toolbar, and neither may be wider than the stage the shell
+    leaves it. Adding a fourth tab (Video) put the head at 752 px against the
+    730 px a 1440 px screen leaves at UI_SCALE 1.25 -- `Crop` alone was 86 px
+    of it. Rather than shorten a label the user reads ("Time ranges" is the
+    name of a setting), the buttons are given a small floor and an elided
+    label, the way the top bar's file name already is: at 1440 px every label
+    still fits, and on a narrower screen the label shortens instead of the
+    window refusing to. The full title stays in the tooltip.
 """
 from __future__ import annotations
 
@@ -39,6 +51,11 @@ from PySide6.QtWidgets import QHBoxLayout, QPushButton, QStackedWidget, QVBoxLay
 from app.state_text import brightness_text, crop_text, ranges_text
 from app.theme import tokens
 from app.widgets.base import KvRow, SectionHeader, repolish
+
+# The floor a tab button may set: enough for an ellipsis and a couple of
+# characters, so the strip never disappears, and small enough that four of
+# them plus the widest toolbar still fit the stage (see the module docstring).
+TAB_MIN_WIDTH = 34
 
 
 @runtime_checkable
@@ -86,6 +103,15 @@ class Stage(QWidget):
             button.setCursor(Qt.CursorShape.PointingHandCursor)
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             button.setProperty("on", index == 0)
+            # A tab title must not become the window's width floor (module
+            # docstring). `setMinimumWidth` is what the layout honours: Qt's
+            # qSmartMinSize lets an explicit minimum override
+            # `minimumSizeHint()`, so the floor is this number and not the
+            # label's width. At the 1440 px design width the head has room and
+            # every button still takes its full size hint, so no label
+            # shortens in practice; the full title is also the tooltip.
+            button.setMinimumWidth(tokens.px(TAB_MIN_WIDTH))
+            button.setToolTip(tab.title)
             button.clicked.connect(lambda _checked=False, i=index: self.set_current(i))
             button.installEventFilter(self)          # a click must also move the focus, see eventFilter()
             head_layout.addWidget(button)

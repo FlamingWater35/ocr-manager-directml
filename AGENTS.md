@@ -89,8 +89,10 @@ app/            the PySide6 window — the only layer that may import Qt
   cli.py          --self-test / --ocr-smoke / --download-models
   controller.py   ProjectController: the one object views talk to
   engine.py       engine_problem() / decoder_problem() for the startup banner
-  updates.py      the one outbound request: releases/latest -> "↑ x.y.z available"
+  updates.py      the app's own update check: releases/latest -> "↑ x.y.z available"
   views/          the workbench UI (top bar, queue, stage, inspector, tabs, episode screens)
+    player.py       the built-in video player (QMediaPlayer + QVideoSink, painted)
+    video_view.py   the Video stage tab, and the VideoLink that a clicked still seeks
   widgets/base.py, theme/{tokens,qss}.py    the design system
 core/           Qt-free domain: detectors, jobs, project model, runtime paths
   ffmpeg.py       the one place that decides which ffmpeg/ffprobe to use
@@ -102,7 +104,7 @@ core/           Qt-free domain: detectors, jobs, project model, runtime paths
 videocr/        Qt-free OCR pipeline: capture, engine, engine_registry, video, api, label_scanner
 packaging/      build.py (Windows bundle + installer), installer.iss, launcher.c
 tools/          fidelity_check.py (goldens), bench.py
-tests/          58 modules + tests/ui/ 16 modules + tests/fixtures/
+tests/          68 modules + tests/ui/ 21 modules + tests/fixtures/
 ```
 
 ## Architecture rules
@@ -143,6 +145,21 @@ test as the specification and read it before you work around it.
 - **`tests/goldens/*.ass` must stay byte-identical.** Any change that alters
   OCR output is a fidelity regression until proven otherwise:
   `tools/fidelity_check.py`. ASS output is LF on every OS.
+- **The video player is the only thing that decodes outside `videocr/`.** It is
+  a `QMediaPlayer` (`app/views/player.py`), which is what makes playback cheap
+  -- measured 9.4 % of one core at 1080p30, against 20.6 % for the same route
+  with `toImage()` and 11.7 % for a raw `ffmpeg -f rawvideo` pipe that could
+  not hold 30 fps -- because Qt hands the decode to the GPU's video engine
+  (verified in its log: `Selected format d3d11 for hw d3d11va`). Everything
+  else still reads pixels through `ProjectController.frame()`, which is
+  PTS-exact. The player never decodes a frame itself: a precise seek emits
+  `precise_requested` and the Video tab asks the controller for the exact
+  frame. **Qt Multimedia and its FFmpeg DLLs must not be added back to
+  `QT_UNUSED` in `packaging/build.py`**; stripping them does not fail the
+  build, it silently leaves `QMediaPlayer` with no backend. That is also why
+  the bundle installs `PySide6-Addons`: Qt Multimedia lives there, not in
+  Essentials.
+  → `tests/ui/test_player.py`, `tests/ui/test_video_view.py`
 
 ## Conventions
 

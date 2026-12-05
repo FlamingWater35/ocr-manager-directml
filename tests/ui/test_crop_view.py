@@ -959,7 +959,8 @@ def test_evidence_tabs_gives_the_three_stage_tabs(qapp, fake_runner):
     controller = ProjectController(fake_runner, save_debounce_ms=10)
     try:
         tabs = evidence_tabs(controller)
-        assert [tab.title for tab in tabs] == ["Crop", "Brightness", "Time ranges"]
+        # Four tabs: the three detectors' evidence, then the source itself.
+        assert [tab.title for tab in tabs] == ["Crop", "Brightness", "Time ranges", "Video"]
         assert isinstance(tabs[0], CropTab)
         assert all(isinstance(tab, StageTab) for tab in tabs)
     finally:

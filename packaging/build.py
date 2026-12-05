@@ -259,9 +259,18 @@ def install_dependencies(root: Path, os_name: str) -> None:
 # OpenGL because Qt can load them lazily from a platform plugin, Xml and
 # Concurrent because QtWidgets' own .pyd imports them. Anything not listed
 # here stays.
+#
+# "Multimedia" is NOT in this list, and must not be put back: the review
+# screen's video player is a QMediaPlayer (`app/views/player.py`), so
+# Qt6Multimedia.dll, Qt6MultimediaQuick.dll, the multimedia plugin and Qt's
+# own FFmpeg DLLs are load-bearing. Removing them does not fail the build --
+# it leaves QMediaPlayer with no backend, and the app then shows "No video
+# player on this machine" instead of a picture. Measured cost of keeping them:
+# 22,391,744 bytes (21.4 MiB) including avcodec/avformat/avutil/swresample/
+# swscale, against a bundle that would otherwise be ~120 MB.
 QT_UNUSED = ("3D", "AxContainer", "Bluetooth", "CanvasPainter", "Charts", "DataVisualization",
              "Designer", "Graphs", "Help", "HttpServer", "Labs", "Location", "Lottie",
-             "Multimedia", "NetworkAuth", "Nfc", "Pdf", "Positioning", "Qml", "Quick",
+             "NetworkAuth", "Nfc", "Pdf", "Positioning", "Qml", "Quick",
              "RemoteObjects", "Scxml", "Sensors", "SerialBus", "SerialPort", "ShaderTools",
              "SpatialAudio", "Sql", "StateMachine", "Test", "TextToSpeech", "UiTools",
              "VirtualKeyboard", "WebChannel", "WebEngine", "WebSockets", "WebView")
@@ -281,7 +290,7 @@ QT_UNUSED_EXES = ("assistant.exe", "balsam.exe", "balsamui.exe", "designer.exe",
                   "qsb.exe", "QtWebEngineProcess.exe", "rcc.exe", "svgtoqml.exe", "uic.exe")
 
 QT_UNUSED_PLUGINS = ("assetimporters", "canbus", "designer", "geometryloaders", "geoservices",
-                     "help", "multimedia", "position", "qmltooling", "renderers",
+                     "help", "position", "qmltooling", "renderers",
                      "renderplugins", "sceneparsers", "scxmldatamodel", "sensors", "sqldrivers",
                      "texttospeech", "webview")
 
@@ -309,13 +318,11 @@ def prune_qt(root: Path, os_name: str) -> None:
     if not pyside.is_dir():
         raise CommandFailed(f"PySide6 is not in the bundle: {pyside} does not exist")
     unused = re.compile(r"^(?:%s)" % "|".join(QT_UNUSED))
-    # Qt Multimedia's own FFmpeg libraries: the app decodes with bin/ffmpeg.exe.
-    qt_ffmpeg = re.compile(r"^(?:avcodec|avformat|avutil|swresample|swscale)[-.]")
     removed = 0
     for entry in pyside.iterdir():
         module = qt_module(entry.name)
         if entry.is_file():
-            if (module and unused.match(module)) or qt_ffmpeg.match(entry.name):
+            if module and unused.match(module):
                 entry.unlink()
                 removed += 1
             elif entry.name == "opengl32sw.dll":

@@ -1416,7 +1416,7 @@ def test_the_toolbar_wraps_rather_than_setting_the_windows_minimum_width(loaded)
 
 def test_evidence_tabs_puts_the_brightness_tab_in_the_middle(controller):
     tabs = evidence_tabs(controller)
-    assert [t.title for t in tabs] == ["Crop", "Brightness", "Time ranges"]
+    assert [t.title for t in tabs] == ["Crop", "Brightness", "Time ranges", "Video"]
     assert isinstance(tabs[1], BrightnessTab)
 
 

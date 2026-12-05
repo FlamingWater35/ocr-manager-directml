@@ -1026,8 +1026,9 @@ class RangesTab:
 
     title = "Time ranges"
 
-    def __init__(self, controller):
+    def __init__(self, controller, link=None):
         self._controller = controller
+        self._link = link
         self._file: str | None = None
         self._warnings: list[SpeechWarning] = []
         self._rows: list[WarningRow] = []

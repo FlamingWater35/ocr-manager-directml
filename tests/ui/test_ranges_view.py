@@ -887,7 +887,7 @@ def test_the_brightness_tab_marks_its_tiles_and_highlights_the_nearest_on_a_seek
 
 def test_evidence_tabs_ends_with_the_real_time_ranges_tab(controller):
     tabs = evidence_tabs(controller)
-    assert [tab.title for tab in tabs] == ["Crop", "Brightness", "Time ranges"]
+    assert [tab.title for tab in tabs] == ["Crop", "Brightness", "Time ranges", "Video"]
     assert isinstance(tabs[2], RangesTab)
     assert all(isinstance(tab, StageTab) for tab in tabs)
 

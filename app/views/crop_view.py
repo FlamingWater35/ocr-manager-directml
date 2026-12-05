@@ -1586,8 +1586,9 @@ class CropTab:
 
     title = "Crop"
 
-    def __init__(self, controller):
+    def __init__(self, controller, link=None):
         self._controller = controller
+        self._link = link
         self._file: str | None = None
         self._samples: list[CropSampleView] = []
         self._selected = 0
@@ -1788,12 +1789,19 @@ class CropTab:
 
     def select(self, index: int) -> None:
         """Show that sample's frame. Out-of-range clamps, so ◀ / ▶ stop at
-        the ends rather than wrapping."""
+        the ends rather than wrapping.
+
+        Every path that changes the shown sample goes through here -- a click
+        on a thumbnail, ◀ / ▶, a click on a panel row, the compact timeline --
+        so this is also the one place that moves the player: the sample is a
+        real frame of the file, and clicking its picture must seek the video
+        to it, or the two surfaces would show different moments."""
         if not self._samples:
             return
         self._selected = max(0, min(int(index), len(self._samples) - 1))
         self.refresh()
         self.strip.reveal(self._selected)
+        self._link_to(self._samples[self._selected].time)
 
     def step(self, delta: int) -> None:
         self.select(self._selected + int(delta))
@@ -1801,11 +1809,20 @@ class CropTab:
     def select_nearest(self, time: float) -> None:
         """Ruling B5: a click on the compact timeline jumps the canvas to the
         sample nearest that time -- the frames here exist only at the times
-        the detector probed, so there is nothing else to jump to."""
+        the detector probed, so there is nothing else to jump to.
+
+        `select` moves the player too, to the sample's own time rather than the
+        clicked one: the click lands between two probed frames and the sample
+        is what the canvas is about to show, so the two surfaces then agree."""
         if not self._samples:
             return
         times = [sample.time for sample in self._samples]
-        self.select(min(range(len(times)), key=lambda index: abs(times[index] - float(time))))
+        self.select(min(range(len(times)), key=lambda position: abs(times[position] - float(time))))
+
+    def _link_to(self, seconds: float) -> None:
+        """Ask the Video tab to show `seconds` (see `VideoLink`)."""
+        if self._link is not None:
+            self._link.request(seconds)
 
     # --- commands ---------------------------------------------------------------------
 

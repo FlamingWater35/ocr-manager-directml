@@ -1240,8 +1240,9 @@ class BrightnessTab:
 
     title = "Brightness"
 
-    def __init__(self, controller):
+    def __init__(self, controller, link=None):
         self._controller = controller
+        self._link = link
         self._file: str | None = None
         self._preview_file: str | None = None
         self._preview = DEFAULT_BRIGHTNESS
@@ -1492,13 +1493,25 @@ class BrightnessTab:
         self._sync_lines_state()
 
     def highlight_nearest(self, time: float) -> None:
-        """Ring the tile whose time is nearest `time` (a timeline click)."""
+        """Ring the tile whose time is nearest `time` (a timeline click).
+
+        It also moves the player to that tile's own time, for the same reason
+        the Crop tab does: a tile is a strip of the real file at that time, so
+        clicking its picture must seek the video there or the two surfaces
+        describe different moments. The tile's time is used rather than the
+        clicked one -- the click lands between two gallery lines."""
         if not self._tiles:
             return
         nearest = min(self._tiles, key=lambda tile: (abs(tile.time - float(time)), tile.time))
         for tile in self._tiles:
             tile.set_highlighted(tile is nearest)
         self._highlighted = nearest
+        self._link_to(nearest.time)
+
+    def _link_to(self, seconds: float) -> None:
+        """Ask the Video tab to show `seconds` (see `VideoLink`)."""
+        if self._link is not None:
+            self._link.request(seconds)
 
     # --- internals --------------------------------------------------------
 
