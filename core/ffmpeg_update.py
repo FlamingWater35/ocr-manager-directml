@@ -112,7 +112,7 @@ class ToolRelease:
     """One published LGPL build: which series, and where to get it."""
 
     series: tuple[int, ...]     # (9, 1)
-    label: str                  # "n9.1"
+    label: str                  # "9.1-20261205", the same shape as describe()
     asset_name: str
     url: str
     size: int
@@ -241,6 +241,22 @@ def _digest_hex(value: str) -> str:
     return text if re.fullmatch(r"[0-9a-f]{64}", text) else ""
 
 
+def release_label(series: tuple[int, ...], published: str) -> str:
+    """What the UI calls a release: "9.1-20261205", not "n9.1".
+
+    BtbN names its assets `ffmpeg-n9.1-latest-win64-lgpl-9.1.zip`, where the
+    "n" is FFmpeg's own branch prefix for "the release after 8.x". That is
+    meaningful to the people who build it and noise to everyone else -- the
+    first screenshot of the Tools row read "n9.1 is available", which is not a
+    version anyone says out loud. Dropping the prefix and adding the build
+    date gives the same shape as `InstalledBuild.describe()`, so the two sides
+    of the sentence look like they are talking about the same kind of thing.
+    """
+    digits = "".join(character for character in published if character.isdigit())
+    version = ".".join(str(part) for part in series)
+    return f"{version}-{digits[:STAMP_LENGTH]}" if digits else version
+
+
 def release_from_payload(data: Mapping | None) -> ToolRelease | None:
     """The newest LGPL win64 asset in a `releases/tags/latest` response.
 
@@ -270,7 +286,7 @@ def release_from_payload(data: Mapping | None) -> ToolRelease | None:
         if not series:
             continue
         candidates.append(ToolRelease(
-            series=series, label=f"n{'.'.join(str(part) for part in series)}",
+            series=series, label=release_label(series, published),
             asset_name=name, url=url, size=int(asset.get("size") or 0),
             sha256=digest, published=published))
     if not candidates:

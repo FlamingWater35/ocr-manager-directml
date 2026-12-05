@@ -49,7 +49,7 @@ def installed(version: str = "8.1.2", stamp: str = "20260831") -> InstalledBuild
     return InstalledBuild(version=version, series=(8, 1), stamp=stamp, path="bin/ffmpeg.exe")
 
 
-def release(label: str = "n9.1") -> ToolRelease:
+def release(label: str = "9.1-20261205") -> ToolRelease:
     return ToolRelease(series=(9, 1), label=label, asset_name=f"ffmpeg-{label}-win64-lgpl.zip",
                        url="https://example.invalid/a.zip", size=178_511_217,
                        sha256="9c" * 32, published="2026-12-05T13:49:52Z")
@@ -74,9 +74,9 @@ def row(qapp):
 def test_an_available_update_names_both_versions_and_offers_one_button(row):
     row._on_checked(UpdateState(installed=installed(), release=release()))
     settle()
-    assert row.note_text() == AVAILABLE_TEXT.format(version="8.1.2-20260831", new="n9.1")
+    assert row.note_text() == AVAILABLE_TEXT.format(version="8.1.2-20260831", new="9.1-20261205")
     assert row.button_visible()
-    assert row.button_text() == "Update to n9.1"
+    assert row.button_text() == "Update to 9.1-20261205"
     assert row.button.isEnabled()
 
 
@@ -101,13 +101,14 @@ def test_a_failed_check_never_claims_the_build_is_current(row):
 
 
 def test_a_build_without_a_stamp_still_reads_as_a_version(row):
-    """A build from a plain release has no date stamp; the line must not end
-    in a dangling dash."""
+    """A build from a plain release has no date stamp; the installed version
+    must not end in a dangling dash. (The release's own date is separate: it
+    reads "9.1-20261205", which is where that dash belongs.)"""
     row._on_checked(UpdateState(installed=installed(stamp=""), release=release()))
     settle()
-    assert "8.1.2" in row.note_text()
-    assert "-2026" not in row.note_text()
-    assert row.note_text() == AVAILABLE_TEXT.format(version="8.1.2", new="n9.1")
+    assert row.note_text() == AVAILABLE_TEXT.format(version="8.1.2", new="9.1-20261205")
+    installed_part = row.note_text().split(" is installed")[0]
+    assert installed_part == "ffmpeg 8.1.2", installed_part
 
 
 def test_checking_says_so_before_the_answer_arrives(row, monkeypatch):
@@ -141,7 +142,7 @@ def test_progress_names_the_download_and_its_percentage(row):
     row._on_checked(UpdateState(installed=installed(), release=release()))
     row._on_progress(50_000_000, 178_511_217)
     settle()
-    assert row.note_text() == f"{DOWNLOADING_TEXT.format(new='n9.1')} 28%"
+    assert row.note_text() == f"{DOWNLOADING_TEXT.format(new='9.1-20261205')} 28%"
 
 
 def test_progress_without_a_total_says_it_is_installing(row):

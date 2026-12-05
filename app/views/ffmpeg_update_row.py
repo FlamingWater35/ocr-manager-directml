@@ -54,14 +54,14 @@ from app.widgets.base import Button, ElidedLabel
 
 logger = logging.getLogger(__name__)
 
-CHECKING_TEXT = "Checking for a newer ffmpegâ€¦"
-CURRENT_TEXT = "ffmpeg {version} â€” up to date"
+CHECKING_TEXT = "Checking for a newer ffmpeg…"
+CURRENT_TEXT = "ffmpeg {version} — up to date"
 AVAILABLE_TEXT = "ffmpeg {version} is installed; {new} is available"
 AVAILABLE_NOTE = "The update is downloaded from the FFmpeg-Builds releases and checked against its SHA-256."
-UNAVAILABLE_TEXT = "ffmpeg {version} â€” could not check for a newer build"
+UNAVAILABLE_TEXT = "ffmpeg {version} — could not check for a newer build"
 MISSING_TEXT = "ffmpeg was not found next to the app, so it cannot be updated from here"
-DOWNLOADING_TEXT = "Downloading ffmpeg {new}â€¦"
-INSTALLING_TEXT = "Replacing ffmpeg with {new}â€¦"
+DOWNLOADING_TEXT = "Downloading ffmpeg {new}…"
+INSTALLING_TEXT = "Replacing ffmpeg with {new}…"
 DONE_TEXT = "ffmpeg {version} is up to date"
 FAILED_TEXT = "The update failed: {reason}"
 BUTTON_UPDATE = "Update to {new}"

@@ -155,13 +155,21 @@ test as the specification and read it before you work around it.
   not hold 30 fps -- because Qt hands the decode to the GPU's video engine
   (verified in its log: `Selected format d3d11 for hw d3d11va`). Everything
   else still reads pixels through `ProjectController.frame()`, which is
-  PTS-exact. The player never decodes a frame itself: a precise seek emits
-  `precise_requested` and the Video tab asks the controller for the exact
-  frame. **Qt Multimedia and its FFmpeg DLLs must not be added back to
-  `QT_UNUSED` in `packaging/build.py`**; stripping them does not fail the
-  build, it silently leaves `QMediaPlayer` with no backend. That is also why
-  the bundle installs `PySide6-Addons`: Qt Multimedia lives there, not in
-  Essentials.
+  PTS-exact. There is **one** seek mode: `setPosition`, 125 ms from call to
+  frame at 1080p. It is *not* always frame-exact -- measured against ffprobe
+  at ten times, 6 landed on the frame on screen at that time and 4 landed one
+  frame early (exactly 0.0333 s at 30 fps), which is the direction that
+  matters least for reading a subtitle. A second "exact frame" mode that
+  asked the app's own decoder existed and was removed: a second of latency to
+  move the picture by 33 ms is not a trade worth a toggle. **A seek only
+  paints on a primed pipeline**: `setPosition` on a `StoppedState` player
+  delivers no frame at all while the clock still moves, so `set_source`
+  starts playback and pauses on the first frame (`VideoPlayer._prime`). Do not
+  remove that and do not "fix" it by blanking the surface. **Qt Multimedia and
+  its FFmpeg DLLs must not be added back to `QT_UNUSED` in
+  `packaging/build.py`**; stripping them does not fail the build, it silently
+  leaves `QMediaPlayer` with no backend. That is also why the bundle installs
+  `PySide6-Addons`: Qt Multimedia lives there, not in Essentials.
   → `tests/ui/test_player.py`, `tests/ui/test_video_view.py`
 
 ## Conventions
