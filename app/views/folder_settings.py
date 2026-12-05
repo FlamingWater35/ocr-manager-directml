@@ -225,7 +225,7 @@ class FolderSettingsSheet(QWidget):
                 # request nobody asked for. `open()` runs the first check the
                 # first time the user actually opens the sheet.
                 self.ffmpeg_row = FfmpegRow(autocheck=False)
-                section.add_row(FFMPEG_KEY, self.ffmpeg_row, FFMPEG_NOTE)
+                section.add_block(FFMPEG_KEY, self.ffmpeg_row, FFMPEG_NOTE)
             if index == 0:
                 self.warning_label = QLabel()
                 self.warning_label.setObjectName("Note")

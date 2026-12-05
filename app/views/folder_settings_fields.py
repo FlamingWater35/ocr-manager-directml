@@ -268,6 +268,25 @@ class Section(QWidget):
         self.body.addWidget(explanation)
         self.body.addSpacing(tokens.px(8))
 
+    def add_block(self, key: str, value: QWidget, note: str) -> None:
+        """A row whose value needs the whole width, with its own note beneath.
+
+        `add_row` lays the value out as the kv line's right-hand editor, which
+        is right for a number or a choice and wrong for anything that carries
+        text of its own: an ElidedLabel's horizontal policy is Ignored, so a
+        status line inside a value measured 0 px wide and the row said nothing
+        at all. A block gives it the full width and keeps the explanation in
+        the same place as every other row's.
+        """
+        self.keys.append(key)
+        self.body.addWidget(value)
+        self.body.addSpacing(tokens.px(2))
+        explanation = ElidedLabel(note)
+        explanation.setObjectName("Note")
+        explanation.setContentsMargins(tokens.px(8), 0, 0, 0)
+        self.body.addWidget(explanation)
+        self.body.addSpacing(tokens.px(8))
+
     def add_note(self, text: str) -> QLabel:
         self.note_text = text
         label = QLabel(text)
