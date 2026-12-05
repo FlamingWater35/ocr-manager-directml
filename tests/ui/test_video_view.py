@@ -1,25 +1,24 @@
 """The Video tab, and the wire that makes a clicked still move the player.
 
 What is pinned, and why
-    * A click on a still in Crop or Brightness asks the player for THAT
+    * A click on a still in Crop or Brightness asks the player to go to THAT
       still's time, exactly -- the still is a frame the detector probed, so the
       video must show the same frame or the two surfaces disagree about the
       same moment.
-    * The tab asks the controller for an exact frame and never decodes one
-      itself: `request_frames(..., exact=True)` and `frame(..., exact=True)`
-      are the only calls, and a frame that can never arrive is not spun over.
+    * The tab decodes nothing itself: it moves the player's position and lets
+      `QMediaPlayer` do the seeking. There is no second decoder here and no
+      second seek mode.
     * Leaving the tab pauses the player. A video playing behind another tab is
       sound and a GPU decoder nobody asked for.
     * The tab never imports `core` (the views rule).
 
-`StubController` records the calls rather than decoding anything, so these
-tests need no media and no GPU.
+`StubController` records what the tab asks for rather than decoding anything,
+so these tests need no media and no GPU.
 """
 from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
 from app.views import video_view as video_view_module
@@ -31,14 +30,8 @@ def settle() -> None:
     QApplication.processEvents()
 
 
-def frame_array(width: int = 64, height: int = 36):
-    import numpy as np
-
-    return np.zeros((height, width, 3), dtype=np.uint8)
-
-
 class StubController(QObject):
-    """The three signals and the four calls the Video tab is allowed to make."""
+    """The signals and the calls the Video tab is allowed to make."""
 
     frame_ready = Signal(str, float)
     files_changed = Signal()
@@ -50,22 +43,11 @@ class StubController(QObject):
         super().__init__()
         self.project = None
         self.requests: list[tuple[str, tuple[float, ...], bool]] = []
-        self.frames: dict[tuple[str, float], object] = {}
-        self.unavailable: set[tuple[str, float]] = set()
         self.paths: dict[str, str] = {}
         self.entries: dict[str, object] = {}
 
     def request_frames(self, name, times, exact=False):
         self.requests.append((name, tuple(float(t) for t in times), bool(exact)))
-
-    def frame(self, name, time, exact=False):
-        return self.frames.get((name, round(float(time), 3)))
-
-    def frame_unavailable(self, name, time):
-        return (name, round(float(time), 3)) in self.unavailable
-
-    def frame_pending(self, name, time, exact=False):
-        return True
 
     def video_path(self, name):
         return self.paths.get(name, "")
@@ -93,7 +75,9 @@ class FakeEntry:
 def controller(qapp):
     made = StubController()
     made.entries["ep01.mkv"] = FakeEntry()
+    made.entries["ep02.mkv"] = FakeEntry()
     made.paths["ep01.mkv"] = ""            # not a real file: the player stays empty
+    made.paths["ep02.mkv"] = ""
     yield made
     made.deleteLater()
 
@@ -114,98 +98,52 @@ def tab(qapp, controller, link):
     settle()
 
 
+def with_a_source(tab, name: str = "ep01.mkv", duration: float = 600.0) -> VideoTab:
+    """A tab pointing at a file, with the player believing it has one.
+
+    The file is never opened (`video_path` is empty), so no decoder starts;
+    `_source` and `_duration` are what `seek()` guards on.
+    """
+    tab.set_file(name)
+    tab.player._source = name
+    tab.player._duration = duration
+    return tab
+
+
 # --------------------------------------------------------------------------
 # The link
 # --------------------------------------------------------------------------
 
-def test_a_clicked_still_seeks_the_player_to_that_stills_own_time(tab, controller, link):
-    tab.set_file("ep01.mkv")
-    # The player refuses a seek with no source (there is no video to move to),
-    # so give it one: the file itself is never opened by this test.
-    tab.player._source = "ep01.mkv"
-    tab.player._duration = 600.0
-    link.request(123.5)
+def test_a_clicked_still_moves_the_player_to_that_stills_own_time(tab):
+    with_a_source(tab)
+    seeks: list[float] = []
+    tab.player.seeked.connect(seeks.append)
+    tab._link.request(123.5)
     settle()
     # Exact: the still IS the frame at that time, so the video must show it.
-    assert controller.requests == [("ep01.mkv", (123.5,), True)]
+    assert seeks == [pytest.approx(123.5)]
+    assert tab.player.position() == pytest.approx(123.5)
 
 
 def test_a_link_click_before_a_file_is_chosen_does_nothing(controller, link, qapp):
     made = VideoTab(controller, link=link)
     try:
+        seeks: list[float] = []
+        made.player.seeked.connect(seeks.append)
         link.request(50.0)
         settle()
-        assert controller.requests == []
+        assert seeks == []
     finally:
         made.page().deleteLater()
 
 
-def test_the_player_follows_the_tab_that_was_clicked(tab, controller, link):
-    tab.set_file("ep01.mkv")
-    tab.player._source = "ep01.mkv"
-    tab.player._duration = 600.0
-    link.request(60.0)
-    settle()
-    assert controller.requests[-1][0] == "ep01.mkv"
-
-
-# --------------------------------------------------------------------------
-# The exact frame
-# --------------------------------------------------------------------------
-
-def test_an_already_cached_frame_is_shown_without_asking_again(tab, controller):
-    tab.set_file("ep01.mkv")
-    controller.frames[("ep01.mkv", 60.0)] = frame_array()
-    tab._on_precise_requested(60.0)
+def test_the_tab_seeks_the_player_and_never_asks_the_controller_to_decode(tab, controller):
+    """One seek mode, and it is the player's own. A `request_frames` here would
+    be a second decoder path for the same click."""
+    with_a_source(tab)
+    tab._link.request(60.0)
     settle()
     assert controller.requests == []
-    assert tab.player.surface.has_still()
-
-
-def test_a_frame_that_can_never_arrive_is_not_spun_over(tab, controller):
-    """`frame_unavailable` means the decode failed: an arc over it would claim
-    a frame is coming that is not."""
-    tab.set_file("ep01.mkv")
-    controller.unavailable.add(("ep01.mkv", 60.0))
-    tab._on_precise_requested(60.0)
-    settle()
-    assert controller.requests == []
-    assert not tab.player.surface.waiting()
-
-
-def test_a_frame_on_its_way_is_requested_exactly_once_and_painted_on_arrival(tab, controller):
-    tab.set_file("ep01.mkv")
-    tab._on_precise_requested(60.0)
-    settle()
-    assert controller.requests == [("ep01.mkv", (60.0,), True)]
-    assert tab.pending_still() == pytest.approx(60.0)
-    controller.frames[("ep01.mkv", 60.0)] = frame_array()
-    controller.frame_ready.emit("ep01.mkv", 60.0)
-    settle()
-    assert tab.player.surface.has_still()
-    assert tab.pending_still() is None
-
-
-def test_another_files_frame_does_not_satisfy_a_pending_seek(tab, controller):
-    tab.set_file("ep01.mkv")
-    tab._on_precise_requested(60.0)
-    settle()
-    controller.frames[("ep02.mkv", 60.0)] = frame_array()
-    controller.frame_ready.emit("ep02.mkv", 60.0)
-    settle()
-    assert not tab.player.surface.has_still()
-    assert tab.pending_still() == pytest.approx(60.0)
-
-
-def test_a_frame_at_the_wrong_time_does_not_satisfy_a_pending_seek(tab, controller):
-    tab.set_file("ep01.mkv")
-    tab._on_precise_requested(60.0)
-    settle()
-    controller.frames[("ep01.mkv", 61.0)] = frame_array()
-    controller.frame_ready.emit("ep01.mkv", 61.0)
-    settle()
-    assert not tab.player.surface.has_still()
-    assert tab.pending_still() == pytest.approx(60.0)
 
 
 # --------------------------------------------------------------------------
@@ -228,12 +166,12 @@ def test_entering_the_tab_does_not_start_playback(tab):
     assert calls == []
 
 
-def test_choosing_a_file_resets_a_pending_seek(tab, controller):
-    tab.set_file("ep01.mkv")
-    tab._on_precise_requested(60.0)
-    settle()
+def test_choosing_another_file_points_the_player_at_it(tab, controller):
+    with_a_source(tab, "ep01.mkv")
+    controller.paths["ep02.mkv"] = ""
     tab.set_file("ep02.mkv")
-    assert tab.pending_still() is None
+    assert tab.current_file() == "ep02.mkv"
+    assert tab.player.source() is None, "an empty path must leave the player empty"
 
 
 def test_the_tab_names_the_file_it_is_showing(tab):
@@ -247,6 +185,14 @@ def test_the_tab_offers_no_toolbar(tab):
     """Its controls are on the player itself; a second row in the stage head
     would be a width the head cannot spare (see the stage's own width test)."""
     assert tab.toolbar() is None
+
+
+def test_the_tab_carries_no_exact_frame_controls(tab):
+    """The second seek mode is gone: no toggle on the player, no request hook
+    on the tab."""
+    assert not hasattr(tab.player.transport, "precise_button")
+    assert not hasattr(tab, "_on_precise_requested")
+    assert not hasattr(tab, "pending_still")
 
 
 def test_the_tab_imports_no_core_module():

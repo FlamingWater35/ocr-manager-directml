@@ -27,7 +27,12 @@ from app.theme import tokens
 # Every symbol a button or a status line puts in front of a word, plus the
 # ones drawn on their own. Keep this list in step with the inventory test
 # below, which reads the source rather than a hand-written list.
-SYMBOLS = ["▶", "⏸", "■", "⤓", "⚙", "✓", "✕", "◆", "▸", "▾", "⤢", "↻", "⇄", "⚠", "◀", "▲", "↑"]
+#
+# ⏴ and ⏵ are the player's frame-step buttons. They were U+25B6 for a while,
+# the same glyph as the play button beside them -- two identical triangles,
+# one starting playback and one stepping 33 ms.
+SYMBOLS = ["▶", "⏸", "⏴", "⏵", "■", "⤓", "⚙", "✓", "✕", "◆", "▸", "▾", "⤢", "↻", "⇄",
+           "⚠", "◀", "▲", "↑"]
 
 # The three that used to come from the emoji font. Named so a failure says
 # which regression came back rather than "a symbol".

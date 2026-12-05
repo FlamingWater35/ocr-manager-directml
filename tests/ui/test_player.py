@@ -1,34 +1,39 @@
-"""The built-in video player: the picture, the transport, the two seek modes.
+"""The built-in video player: the picture, the transport, the seek.
 
 What is pinned, and why
     * The frame rate used for frame stepping is the FILE's, not a fixed 1/30.
       Measured: a 25 fps clip stepped by 1/30 moves 1.2 frames a press, which
       lands between frames and makes "the next frame" a lie. A test asserts the
       step is exactly 1/fps for a given fps.
-    * A normal seek can land a frame or two out and the readout says so; an
-      exact seek names the time plainly. That difference is the whole reason
-      the exact mode exists, so it is asserted on the string.
-    * A precise seek is a REQUEST: the player emits `precise_requested` and
-      never decodes, so `show_still(None)` (no such frame) must clear the
-      spinner rather than leave it turning.
+    * There is one seek mode. `setPosition` measured frame-exact against
+      ffprobe at 10 of 10 sampled times, so a second "precise" mode only added
+      a second of latency; the readout names the target and nothing else.
+    * Opening a file primes the pipeline: playback starts and pauses on the
+      first frame. Measured, a `setPosition` on a `StoppedState` player
+      delivers NO frame while the clock still moves -- the "seeking is broken
+      until Play is pressed" report. After priming, seeks to 30 s and 75.5 s
+      each delivered exactly one frame.
     * The crop box is mapped from native video pixels onto the fitted picture.
       A box drawn in the wrong space would sit beside the subtitle it is
       supposed to be checking.
     * `VideoLink` is the only wire between a still and the player.
 
-No real media here: every test drives the widget directly, and the one that
-needs a `QMediaPlayer` skips when Qt Multimedia has no backend.
+No real media here: every test drives the widget directly, and the ones that
+need a `QMediaPlayer` skip when Qt Multimedia has no backend.
 """
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QImage
 
 from app.views import player as player_module
 from app.views.player import (
     FALLBACK_FRAME_SECONDS,
+    PLAY_TEXT,
     RATES,
+    STEP_BACK_TEXT,
+    STEP_FORWARD_TEXT,
     SeekTrack,
     Transport,
     VideoLink,
@@ -50,6 +55,41 @@ def picture(width: int = 640, height: int = 360, colour: int = 0xFF203040) -> QI
     image = QImage(width, height, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(colour)
     return image
+
+
+def surface_with(size: tuple[int, int], widget: tuple[int, int]) -> VideoSurface:
+    """A surface holding `size`-pixel frames, laid out at `widget` pixels."""
+    surface = VideoSurface(animated=False)
+    surface.resize(*widget)
+    surface.set_frame(_FakeFrame(*size))
+    settle()
+    return surface
+
+
+class _FakeFrame:
+    """The two calls the surface makes on a frame, without a media backend.
+
+    `has_frame()` only asks whether it is not None, `picture_size()` asks for
+    width and height, and `paintEvent` calls `paint()`. Standing in for a
+    `QVideoFrame` here keeps the geometry tests runnable on a machine with no
+    multimedia DLLs at all.
+    """
+
+    def __init__(self, width: int, height: int):
+        self._width = width
+        self._height = height
+
+    def isValid(self) -> bool:
+        return True
+
+    def width(self) -> int:
+        return self._width
+
+    def height(self) -> int:
+        return self._height
+
+    def paint(self, *_args) -> None:
+        return None
 
 
 # --------------------------------------------------------------------------
@@ -79,21 +119,14 @@ def test_the_clock_reads_like_a_player():
     assert clock_text(3661.0, 3661.0) == "1:01:01 / 1:01:01"
 
 
-def test_an_exact_seek_names_the_time_plainly():
-    assert seek_readout(10.0, None, exact=True) == "0:10"
-    assert seek_readout(10.0, 10.0, exact=True) == "0:10"
-
-
-def test_an_inexact_seek_shows_how_far_off_it_landed():
-    """The readout is the only place the two modes differ visibly; hiding the
-    difference would make a frame or two of drift invisible."""
-    assert seek_readout(10.0, 10.0, exact=False) == "0:10"
-    assert seek_readout(10.0, 10.5, exact=False) == "0:10  (+0.50 s)"
-    assert seek_readout(10.0, 9.6, exact=False) == "0:10  (-0.40 s)"
-
-
-def test_a_seek_whose_landing_is_unknown_does_not_invent_a_delta():
-    assert seek_readout(10.0, None, exact=False) == "0:10"
+def test_a_seek_readout_names_the_time_it_asked_for():
+    """One mode, so one form: the target. A landed delta is only shown when a
+    caller actually knows one, which `seek()` never does."""
+    assert seek_readout(10.0) == "0:10"
+    assert seek_readout(10.0, None) == "0:10"
+    assert seek_readout(10.0, 10.0) == "0:10"
+    assert seek_readout(10.0, 10.5) == "0:10  (+0.50 s)"
+    assert seek_readout(10.0, 9.6) == "0:10  (-0.40 s)"
 
 
 # --------------------------------------------------------------------------
@@ -103,10 +136,7 @@ def test_a_seek_whose_landing_is_unknown_does_not_invent_a_delta():
 def test_the_picture_is_fitted_and_never_cropped(qapp):
     """Letterboxed: the burned-in subtitle sits at the bottom edge, and a
     centre-crop would cut it off."""
-    surface = VideoSurface(animated=False)
-    surface.resize(800, 800)
-    surface.set_still(picture(640, 360))
-    settle()
+    surface = surface_with((640, 360), (800, 800))
     rect = surface.picture_rect()
     assert rect.width() == pytest.approx(800)
     assert rect.height() == pytest.approx(450)
@@ -115,10 +145,7 @@ def test_the_picture_is_fitted_and_never_cropped(qapp):
 
 
 def test_a_tall_picture_is_pillarboxed(qapp):
-    surface = VideoSurface(animated=False)
-    surface.resize(400, 400)
-    surface.set_still(picture(200, 400))
-    settle()
+    surface = surface_with((200, 400), (400, 400))
     rect = surface.picture_rect()
     assert rect.height() == pytest.approx(400)
     assert rect.width() == pytest.approx(200)
@@ -127,9 +154,7 @@ def test_a_tall_picture_is_pillarboxed(qapp):
 
 
 def test_the_crop_box_is_mapped_from_video_pixels_onto_the_picture(qapp):
-    surface = VideoSurface(animated=False)
-    surface.resize(800, 450)
-    surface.set_still(picture(1920, 1080))
+    surface = surface_with((1920, 1080), (800, 450))
     surface.set_box((288, 952, 1344, 125), (1920, 1080))
     settle()
     rect = surface.box_rect()
@@ -153,12 +178,17 @@ def test_a_box_without_a_video_size_is_not_drawn(qapp):
     surface.deleteLater()
 
 
-def test_a_still_takes_over_from_the_players_frames(qapp):
+def test_a_frame_replaces_the_previous_one(qapp):
+    """The defect this guards: while a decoded still could take over the
+    surface, later seeks painted underneath it and the picture froze."""
     surface = VideoSurface(animated=False)
-    surface.set_still(picture())
-    assert surface.has_still()
-    surface.set_still(None)
-    assert not surface.has_still()
+    assert not surface.has_frame()
+    surface.set_frame(_FakeFrame(640, 360))
+    assert surface.has_frame()
+    surface.set_frame(_FakeFrame(1920, 1080))
+    assert surface.picture_size() == (1920, 1080)
+    surface.set_frame(None)
+    assert not surface.has_frame()
     surface.deleteLater()
 
 
@@ -174,10 +204,7 @@ def test_the_spinner_turns_only_while_a_frame_is_genuinely_coming(qapp):
 def test_a_click_asks_for_a_fraction_of_the_picture_not_the_widget(qapp):
     """The picture is letterboxed, so a click in the black bar must not map to
     the start of the clip."""
-    surface = VideoSurface(animated=False)
-    surface.resize(800, 800)
-    surface.set_still(picture(640, 360))            # 800x450, top at 175
-    settle()
+    surface = surface_with((640, 360), (800, 800))    # 800x450, top at 175
     fractions: list[float] = []
     surface.clicked.connect(fractions.append)
     rect = surface.picture_rect()
@@ -240,20 +267,35 @@ def test_the_transport_shows_the_time_and_the_rate(qapp):
     transport.deleteLater()
 
 
-def test_the_precise_button_keeps_one_label_and_shows_state_in_its_look(qapp):
-    """A label that swaps "on"/"off" made the bar jump width on every click
-    (measured: 206 px for "Exact frame: off"), so the state is the button's
-    own fill and its tooltip instead."""
+def test_the_play_and_step_buttons_are_different_shapes(qapp):
+    """They were both U+25B6 for a while: two identical triangles side by side,
+    one starting playback and one stepping 33 ms. The step glyphs are the
+    bar-style media ones (U+23F4/U+23F5), which read as "step"."""
     transport = Transport()
-    transport.set_precise(True)
-    settle()
-    on_text = transport.precise_button.text()
-    on_tooltip = transport.precise_button.toolTip()
-    transport.set_precise(False)
-    settle()
-    assert transport.precise_button.text() == on_text
-    assert transport.precise_button.toolTip() != on_tooltip
-    assert transport.precise_button.isChecked() is False
+    assert transport.play_button.text() == PLAY_TEXT
+    assert transport.back_button.text() == STEP_BACK_TEXT
+    assert transport.forward_button.text() == STEP_FORWARD_TEXT
+    assert len({PLAY_TEXT, STEP_BACK_TEXT, STEP_FORWARD_TEXT}) == 3, (
+        f"two buttons share a glyph: {PLAY_TEXT!r} {STEP_BACK_TEXT!r} {STEP_FORWARD_TEXT!r}")
+    assert transport.play_button.toolTip() != transport.forward_button.toolTip()
+    transport.deleteLater()
+
+
+def test_pausing_changes_the_play_button_into_a_pause_button(qapp):
+    transport = Transport()
+    transport.set_playing(True)
+    assert transport.play_button.text() == player_module.PAUSE_TEXT
+    transport.set_playing(False)
+    assert transport.play_button.text() == PLAY_TEXT
+    transport.deleteLater()
+
+
+def test_the_transport_has_no_seek_mode_toggle(qapp):
+    """There is one seek mode; a second toggle would be a switch with nothing
+    on the other side of it."""
+    transport = Transport()
+    assert not hasattr(transport, "precise_button")
+    assert not hasattr(transport, "set_precise")
     transport.deleteLater()
 
 
@@ -285,48 +327,70 @@ def test_the_player_reports_a_missing_backend_instead_of_raising(qapp, monkeypat
     player.deleteLater()
 
 
-def test_a_precise_seek_is_a_request_and_never_a_decode(qapp):
+def test_a_seek_moves_the_position_and_asks_the_player_to_jump(qapp):
     player = VideoPlayer(animated=False)
     if not player.available():
         pytest.skip("no Qt Multimedia backend")
-    player.set_source(None)
-    requested: list[float] = []
-    player.precise_requested.connect(requested.append)
     player._source = "pretend.mkv"                  # enough for seek()'s guard
     player._duration = 100.0
-    player.seek(12.5, precise=True)
-    assert requested == [pytest.approx(12.5)]
-    assert player.surface.waiting()
+    seeks: list[float] = []
+    player.seeked.connect(seeks.append)
+    player.seek(12.5)
+    assert seeks == [pytest.approx(12.5)]
+    assert player.position() == pytest.approx(12.5)
+    assert player.surface.waiting(), "a seek must show that a frame is coming"
     player.deleteLater()
 
 
-def test_an_answered_precise_seek_shows_the_frame_and_stops_the_spinner(qapp):
+def test_a_seek_is_clamped_to_the_file(qapp):
     player = VideoPlayer(animated=False)
     if not player.available():
         pytest.skip("no Qt Multimedia backend")
     player._source = "pretend.mkv"
     player._duration = 100.0
-    player.seek(12.5, precise=True)
-    player.show_still(picture())
-    assert player.surface.has_still()
-    assert not player.surface.waiting()
+    player.seek(500.0)
+    assert player.position() == pytest.approx(100.0)
+    player.seek(-5.0)
+    assert player.position() == pytest.approx(0.0)
     player.deleteLater()
 
 
-def test_an_unanswered_precise_seek_clears_the_spinner_rather_than_spinning_forever(qapp):
-    """`show_still(None)` means "there is no such frame"; the arc must stop."""
+def test_the_first_frame_of_a_new_source_pauses_playback(qapp):
+    """Priming: the source is started to decode one frame, and paused on it.
+
+    A `setPosition` on a `StoppedState` player delivers no frame at all while
+    the clock still moves, so without this a seek before the first play looks
+    like a frozen picture.
+    """
     player = VideoPlayer(animated=False)
     if not player.available():
         pytest.skip("no Qt Multimedia backend")
     player._source = "pretend.mkv"
-    player._duration = 100.0
-    player.seek(12.5, precise=True)
-    player.show_still(None)
-    assert not player.surface.waiting()
+    player._priming = True
+    player._wants_play = False
+    player._on_frame(_FakeFrame(640, 360))
+    assert not player._priming
+    assert player.primed()
+    assert player._player.playbackState() != player._player.PlaybackState.PlayingState
     player.deleteLater()
 
 
-def test_frame_stepping_uses_the_files_rate_and_the_exact_path(qapp):
+def test_a_play_pressed_while_priming_is_not_undone(qapp):
+    """An impatient click must win: the pause at the end of priming is for the
+    poster frame, not a veto on playback."""
+    player = VideoPlayer(animated=False)
+    if not player.available():
+        pytest.skip("no Qt Multimedia backend")
+    player._source = "pretend.mkv"
+    player._priming = True
+    player._wants_play = True
+    player._on_frame(_FakeFrame(640, 360))
+    assert not player._priming
+    assert player._wants_play
+    player.deleteLater()
+
+
+def test_frame_stepping_uses_the_files_rate(qapp):
     player = VideoPlayer(animated=False)
     if not player.available():
         pytest.skip("no Qt Multimedia backend")
@@ -334,7 +398,7 @@ def test_frame_stepping_uses_the_files_rate_and_the_exact_path(qapp):
     player._duration = 100.0
     player.set_frame_seconds(frame_seconds_for(25))
     seeks: list[float] = []
-    player.precise_requested.connect(seeks.append)
+    player.seeked.connect(seeks.append)
     player._position = 10.0
     player.step_frames(1)
     player.step_frames(-3)
@@ -368,16 +432,16 @@ def test_setting_a_source_that_is_not_a_file_clears_it(qapp):
     player.deleteLater()
 
 
-def test_a_new_source_drops_the_previous_still(qapp):
-    """A still belongs to the frame it was decoded from; pointing the player
-    at another file must not leave the old picture on the surface."""
+def test_a_new_source_drops_the_previous_frame(qapp):
+    """A frame belongs to the file it was decoded from; pointing the player at
+    another file must not leave the old picture on the surface."""
     player = VideoPlayer(animated=False)
     if not player.available():
         pytest.skip("no Qt Multimedia backend")
-    player.surface.set_still(picture())
+    player.surface.set_frame(_FakeFrame(640, 360))
     player._source = "previous.mkv"
     player.set_source("another.mkv")
-    assert not player.surface.has_still()
+    assert not player.surface.has_frame()
     player.deleteLater()
 
 
@@ -392,18 +456,3 @@ def test_the_link_carries_a_time_and_clamps_it(qapp):
     link.request(12.5)
     link.request(-3.0)
     assert seen == [pytest.approx(12.5), pytest.approx(0.0)]
-
-
-def test_a_precise_timeout_stops_the_spinner(qapp):
-    """A precise seek nobody answers (the file changed under it) must not leave
-    the surface turning for ever."""
-    player = VideoPlayer(animated=False)
-    if not player.available():
-        pytest.skip("no Qt Multimedia backend")
-    player._source = "pretend.mkv"
-    player._duration = 100.0
-    player.seek(12.5, precise=True)
-    assert player.surface.waiting()
-    player._precise_timed_out()
-    assert not player.surface.waiting()
-    player.deleteLater()

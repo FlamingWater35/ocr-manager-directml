@@ -20,20 +20,10 @@ Why the picture seeks the player, and not the other way round
     position never moves a still: dragging the scrub bar is watching, not
     choosing a sample.
 
-The exact-frame mode
-    A normal `setPosition` seek lands within a frame or two, which is fine for
-    watching and not fine for checking whether a recognised line's frame is
-    the frame the text came from. That is what "Exact frame" is for: it asks
-    the app's own PTS-exact decoder (`ProjectController.request_frames` with
-    `exact=True`) for the frame and paints it instead. It costs 0.27-1.3 s, so
-    it is a mode, off by default, and the surface keeps the last picture while
-    it runs rather than going blank.
-
 What this tab must not do
     Import `core` or `videocr`, decode anything itself, or hold the controller
-    past its own lifetime. The frame it asks for comes back through the
-    controller's own `frame_ready` signal, so a seek whose file changed under
-    it simply finds nothing and shows nothing.
+    past its own lifetime. `set_source` primes the player, so a seek paints
+    before anyone presses play (see `VideoPlayer._prime`).
 """
 from __future__ import annotations
 
@@ -42,23 +32,15 @@ import logging
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
-from app.imaging import bgr_to_qimage
 from app.theme import tokens
-from app.views.player import (
-    PRECISE_TOOLTIP,
-    VideoLink,
-    VideoPlayer,
-    frame_seconds_for,
-)
+from app.views.player import VideoLink, VideoPlayer, frame_seconds_for
 from app.widgets.base import ElidedLabel
 
 logger = logging.getLogger(__name__)
 
 PAGE_MARGIN = tokens.px(12)
-NOTHING_TO_PLAY = "This file is not there any more"
 NO_BACKEND_NOTE = ("The video player is not available in this build, so the frame "
                    "showcase and the timeline are the way to review this file.")
-PLACEHOLDER = "Nothing to play"
 
 
 class VideoTab:
@@ -70,7 +52,6 @@ class VideoTab:
         self._controller = controller
         self._link = link if link is not None else VideoLink()
         self._file: str | None = None
-        self._wanted: float | None = None       # a precise seek's time, until its frame lands
         self._page = QWidget()
         self._page.setObjectName("VideoPage")
         self._page.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -79,8 +60,6 @@ class VideoTab:
         column.setSpacing(tokens.px(8))
 
         self.player = VideoPlayer()
-        self.player.precise_requested.connect(self._on_precise_requested)
-        self.player.seeked.connect(self._on_seeked)
         column.addWidget(self.player, 1)
 
         self.note = ElidedLabel("", tip_when_elided=False)
@@ -89,7 +68,6 @@ class VideoTab:
         column.addWidget(self.note)
 
         self._link.seek_requested.connect(self._on_linked_seek)
-        controller.frame_ready.connect(self._on_frame_ready)
         self._show_note("")
 
     # --- StageTab -----------------------------------------------------------
@@ -109,7 +87,9 @@ class VideoTab:
 
             panel = Section()
             panel.setObjectName("VideoInspector")
-            hint = note_label(PRECISE_TOOLTIP)
+            hint = note_label(
+                "Click a sample in Crop or Brightness to jump here. "
+                "The arrow keys step one frame at a time.")
             hint.setObjectName("Note")
             panel.body.addWidget(hint)
             panel.body.addStretch(1)
@@ -123,7 +103,6 @@ class VideoTab:
         if name == self._file:
             return
         self._file = name
-        self._wanted = None
         self.player.set_source(self._video_path(name))
         self.player.set_frame_seconds(frame_seconds_for(self._fps(name)))
         self._show_note("" if self.player.available() else NO_BACKEND_NOTE)
@@ -149,61 +128,21 @@ class VideoTab:
     # --- the link -----------------------------------------------------------
 
     def _on_linked_seek(self, seconds: float) -> None:
-        """A still was clicked: show that moment, exactly.
+        """A still was clicked: show that moment.
 
-        Exact, because the still the user clicked IS the frame at that time
-        (the detector probed it), so the video must agree with it -- a
-        normal seek could show a frame a couple out and the two surfaces
-        would then disagree about the same moment.
+        The still's time is a real frame of the file (the detector probed it),
+        and `setPosition` is frame-exact, so this lands on the frame the user
+        clicked. The player primes itself on open, so this paints even before
+        the first play.
         """
         if self._file is None:
             return
-        self.player.seek(seconds, precise=True)
-
-    def _on_seeked(self, seconds: float, exact: bool) -> None:
-        self._show_note("")
-
-    # --- precise seeks ------------------------------------------------------
-
-    def _on_precise_requested(self, seconds: float) -> None:
-        """Fetch the exact frame through the controller; do not decode here.
-
-        The request is asynchronous by design (a 1080p seek plus decode is
-        ~0.17 s and must not block the GUI thread), so the answer arrives
-        through `frame_ready` and `_on_frame_ready` paints it.
-        """
-        name = self._file
-        if name is None:
-            self.player.show_still(None)
-            return
-        frame = self._controller.frame(name, seconds, exact=True)
-        if frame is not None:
-            self.player.show_still(bgr_to_qimage(frame))
-            return
-        if self._controller.frame_unavailable(name, seconds):
-            # Never coming: say nothing rather than spin over it.
-            self.player.show_still(None)
-            return
-        self._wanted = seconds
-        self._controller.request_frames(name, [seconds], exact=True)
-
-    def _on_frame_ready(self, name: str, time_value: float) -> None:
-        wanted = self._wanted
-        if wanted is None or name != self._file or abs(time_value - wanted) > 1e-3:
-            return
-        frame = self._controller.frame(name, wanted, exact=True)
-        if frame is None:
-            return
-        self._wanted = None
-        self.player.show_still(bgr_to_qimage(frame))
+        self.player.seek(seconds)
 
     # --- reading (tests) ----------------------------------------------------
 
     def current_file(self) -> str | None:
         return self._file
-
-    def pending_still(self) -> float | None:
-        return self._wanted
 
     def note_text(self) -> str:
         return self.note.full_text()

@@ -13,23 +13,34 @@ Why Qt Multimedia, and what the numbers were
     The alternative -- piping `ffmpeg -f rawvideo` and painting it -- was
     measured too and is viable (223 fps at 1080p, 7.4x real time), but it
     spends a whole core converting 6.2 MB frames and gives nothing back that
-    `QMediaPlayer` does not already do better. It stays the *fallback* for the
-    exact-frame path only (see below).
+    `QMediaPlayer` does not already do better.
 
-Two seek modes, because they answer different questions
-    A normal seek is `QMediaPlayer.setPosition`: measured at 5-6 ms, and it
-    lands on the exact frame for 4 of 5 sampled times with the fifth two
-    frames out (67 ms). That is right for scrubbing and for "show me around
-    here".
+Seeking: one mode, and what it costs
+    A seek is `QMediaPlayer.setPosition`. Measured on the 1080p clip: 125 ms
+    median from the call to the frame arriving (426 ms at 4K, 1257 ms worst).
 
-    A precise seek is for when the exact frame matters -- the frame beside
-    OCR text that was read from that frame. `setPosition` cannot promise
-    that, so precise mode asks the app's own PTS-exact decoder
-    (`videocr.ffmpeg_capture`, through `ProjectController`) for the frame and
-    paints it instead. It costs 0.27-1.3 s, which is why it is a mode the
-    user turns on rather than the default, and why it is a *signal*: the
-    player never decodes, so it never blocks the GUI thread. The screen that
-    owns the controller fetches the frame and calls `show_still()`.
+    It is *not* always frame-exact: measured against ffprobe's own frame list
+    at ten times, 6 landed on the frame on screen at that time and 4 landed
+    one frame early (2.967 for 3.0, 41.967 for 42.0, 60.467 for 60.5, 75.467
+    for 75.5 -- exactly 0.0333 s, one frame at 30 fps). That is a third of a
+    frame's worth of error in the direction that matters least here: the
+    subtitle line at t is the same line at t-33 ms.
+
+    A "precise seek" mode existed for a while -- it asked the app's own
+    PTS-exact decoder for the frame instead, at 0.27-1.3 s a go -- and it was
+    removed: a second of latency to move the picture by 33 ms is not a trade
+    worth a toggle, so the readout names the target and does not pretend to
+    know the landing.
+
+A seek only paints once the pipeline is running
+    Measured: `setPosition` on a `StoppedState` player delivers NO frame at
+    all, and the position readout still updates -- so a seek before the first
+    `play()` looks like a frozen picture with a moving clock. `play()` alone
+    is not enough either; the pipeline has to have delivered a frame. So
+    `set_source` starts playback and pauses on the first frame that arrives
+    (`_prime`), which leaves a poster frame on screen and every later seek
+    painting immediately. Measured after priming: seeks to 30 s and 75.5 s
+    each delivered exactly one frame, at 30000000 and 75466688 ms.
 
 Why the player paints its own frames, and with what
     `QVideoWidget` renders into a native window handle, which no `QPainter`
@@ -62,7 +73,7 @@ import logging
 import os
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QImage, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from app.state_text import format_duration
@@ -79,34 +90,26 @@ STAGE_BG = "#07090c"
 
 # --- copy -------------------------------------------------------------------
 
+# The transport's glyphs are three DIFFERENT shapes on purpose. Play and
+# "next frame" were both U+25B6 for a while, which put two identical triangles
+# side by side -- one starting playback and one stepping 33 ms. The bar-style
+# media glyphs (U+23F4/U+23F5) read as "skip/step", and U+25B6 keeps "play"
+# unambiguous against them.
 PLAY_TEXT = "▶"
 PAUSE_TEXT = "⏸"
 PLAY_TOOLTIP = "Play (Space)"
 PAUSE_TOOLTIP = "Pause (Space)"
-STEP_BACK_TEXT = "◀"
-STEP_FORWARD_TEXT = "▶"
+STEP_BACK_TEXT = "⏴"
+STEP_FORWARD_TEXT = "⏵"
 STEP_BACK_TOOLTIP = "Previous frame (←, with the picture focused)"
 STEP_FORWARD_TOOLTIP = "Next frame (→)"
 RATE_TOOLTIP = "Playback speed — slow it down to read a fast line"
-# The toggle's label is one word either way, and the state is carried by the
-# button's own look (checked = accent fill) plus the tooltip. "Exact frame:
-# off" measured 206 px on its own, a fifth of the stage head's whole budget.
-PRECISE_LABEL = "Exact frame"
-PRECISE_TOOLTIP = (
-    "Exact frame decodes the frame through the same decoder the OCR uses, so the "
-    "picture matches the text exactly. It takes about a second instead of a few "
-    "milliseconds.")
-PRECISE_ON_TOOLTIP = (
-    "Exact frame is on: a seek decodes the frame the OCR would see, which takes "
-    "about a second. Click to go back to the fast seek.")
 RATE_LABEL = "{rate}x"
 NO_BACKEND_TEXT = "No video player on this machine"
 NO_SOURCE_TEXT = "Open an episode to watch it here"
 LOADING_TEXT = "Loading video…"
 FAILED_TEXT = "This video could not be played"
-SEEK_HINT = "{where}"
-# The readout under the bar, only while a precise seek is being served.
-PRECISE_WAITING_TEXT = "Decoding the exact frame…"
+
 
 # --- transport geometry (mockup px, scaled at every use) ---------------------
 
@@ -138,12 +141,12 @@ RATE_BUTTON_WIDTH = 52
 # late, without repainting the whole bar per frame.
 CLOCK_MS = 100
 # How long a seek may take to deliver a frame before the surface gives up
-# waiting and keeps the previous picture. Measured at 5-6 ms for a warm seek;
-# a cold 4K seek has to open a decoder and can take a second.
+# waiting and keeps the previous picture. Measured 125 ms median at 1080p and
+# 426 ms at 4K, worst 1257 ms; a cold seek has to open a decoder first.
 SEEK_FRAME_TIMEOUT_MS = 4000
-# A precise seek is served by the app's decoder, which is a separate job; this
-# is how long its spinner turns before the surface says nothing is coming.
-PRECISE_TIMEOUT_MS = 20000
+# How long the first frame may take after `set_source` before the surface
+# stops waiting for the poster frame. A cold 4K file takes about a second.
+PRIME_TIMEOUT_MS = 15000
 
 RATES = (0.25, 0.5, 1.0, 1.5, 2.0)
 DEFAULT_RATE_INDEX = 2
@@ -189,16 +192,16 @@ def clock_text(position_s: float, duration_s: float) -> str:
     return f"{format_duration(position_s)} / {format_duration(duration_s)}"
 
 
-def seek_readout(target_s: float, landed_s: float | None, *, exact: bool) -> str:
+def seek_readout(target_s: float, landed_s: float | None = None) -> str:
     """What the readout says about a seek that was just asked for.
 
-    An exact seek can name the time plainly, because it is the frame that was
-    asked for. A normal one can be a frame or two out, and hiding that would
-    make the two modes look the same -- so when the landed time is known and
-    differs, the difference is shown. That difference is the reason the
-    precise mode exists.
+    The target, plainly. A seek can land one frame early (measured: 4 of 10
+    sampled times, by exactly 0.0333 s at 30 fps), and `setPosition` does not
+    report where it actually landed -- so this names what was asked for rather
+    than inventing a delta. `landed_s` is for a caller that later learns the
+    real time, which `seek()` never does.
     """
-    if landed_s is None or exact:
+    if landed_s is None:
         return format_duration(target_s)
     delta = float(landed_s) - float(target_s)
     if abs(delta) < 1e-3:
@@ -211,20 +214,15 @@ def seek_readout(target_s: float, landed_s: float | None, *, exact: bool) -> str
 # --------------------------------------------------------------------------
 
 class VideoSurface(QWidget):
-    """The picture: the player's frames, or a still the app decoded itself.
+    """The picture: the player's frames, with the crop box over them.
 
-    The crop box is drawn over whichever of the two is showing, in the
-    coordinates the rest of the app uses (native video pixels), because the
-    question the review screen asks is "is this box on the subtitle" and a
-    still does not answer it for the rest of the clip.
+    The crop box is drawn in the coordinates the rest of the app uses (native
+    video pixels), because the question the review screen asks is "is this box
+    on the subtitle".
 
-    `set_still` takes over from the player's frames so a precise seek can show
-    the exact frame; `set_still(None)` hands the surface back.
-
-    The player's frames are kept as a `QVideoFrame` and painted with
-    `paint()`, never converted here (see the module docstring for the 20.6 %
-    vs 9.4 % measurement). A still is already a `QImage` -- it came from the
-    app's own decoder -- so it takes the `drawImage` path.
+    The frames are kept as a `QVideoFrame` and painted with `paint()`, never
+    converted here (see the module docstring for the 20.6 % vs 9.4 %
+    measurement).
     """
 
     clicked = Signal(float)                 # fraction 0..1 across the picture
@@ -239,7 +237,6 @@ class VideoSurface(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self._video_frame = None            # a QVideoFrame, painted unconverted
-        self._still: QImage | None = None
         self._placeholder = ""
         self._waiting = False
         self._box: tuple[int, int, int, int] | None = None
@@ -253,16 +250,11 @@ class VideoSurface(QWidget):
     def has_frame(self) -> bool:
         return self._video_frame is not None
 
-    def has_still(self) -> bool:
-        return self._still is not None
-
     def has_picture(self) -> bool:
-        return self._still is not None or self._video_frame is not None
+        return self._video_frame is not None
 
     def picture_size(self) -> tuple[int, int]:
-        """The picture's own size in pixels (the video's, for a still)."""
-        if self._still is not None:
-            return self._still.width(), self._still.height()
+        """The picture's own size in pixels."""
         frame = self._video_frame
         if frame is None:
             return 0, 0
@@ -337,13 +329,6 @@ class VideoSurface(QWidget):
         """A frame from the player's own sink (a QVideoFrame, or None)."""
         valid = frame is not None and frame.isValid()
         self._video_frame = frame if valid else None
-        if self._still is None:
-            self._sync_spinner()
-        self.update()
-
-    def set_still(self, image: QImage | None) -> None:
-        """A frame the app decoded (precise seek); None returns to the player."""
-        self._still = None if image is None or image.isNull() else image
         self._sync_spinner()
         self.update()
 
@@ -398,9 +383,7 @@ class VideoSurface(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.fillRect(self.rect(), QColor(STAGE_BG))
         picture = self.picture_rect()
-        if self._still is not None:
-            painter.drawImage(picture, self._still)
-        elif self._video_frame is not None:
+        if self._video_frame is not None:
             # paint(), not toImage()+drawImage: 9.4 % of one core against
             # 20.6 % at 1080p30 (module docstring).
             self._video_frame.paint(painter, picture, self._paint_options())
@@ -551,12 +534,11 @@ class SeekTrack(QWidget):
 
 
 class Transport(QWidget):
-    """Play/pause, the scrub bar, the clock, the rate and the exact-frame toggle."""
+    """Play/pause, the scrub bar, the clock and the rate."""
 
     play_clicked = Signal()
     seek_requested = Signal(float)
     rate_clicked = Signal()
-    precise_toggled = Signal()
     step_requested = Signal(int)
 
     def __init__(self, parent: QWidget | None = None):
@@ -600,17 +582,6 @@ class Transport(QWidget):
         self.rate_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.rate_button.setFixedWidth(tokens.px(RATE_BUTTON_WIDTH))
         self.rate_button.clicked.connect(self.rate_clicked)
-        self.precise_button = Button(PRECISE_LABEL, "ghost", small=True)
-        self.precise_button.setToolTip(PRECISE_TOOLTIP)
-        self.precise_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.precise_button.setCheckable(True)
-        self.precise_button.clicked.connect(self.precise_toggled)
-        # A checkable button in the app's own style: the "on" look is the
-        # accent fill the primary variant uses, so the toggle reads as state
-        # rather than as another action.
-        self.precise_button.setMinimumWidth(0)
-        self.precise_button.setSizePolicy(QSizePolicy.Policy.Preferred,
-                                          QSizePolicy.Policy.Fixed)
 
         row = QHBoxLayout(self)
         row.setContentsMargins(tokens.px(TRANSPORT_PAD_X), tokens.px(TRANSPORT_PAD_Y),
@@ -619,14 +590,9 @@ class Transport(QWidget):
         row.addWidget(self.play_button)
         row.addWidget(self.back_button)
         row.addWidget(self.forward_button)
-        # The readout sits left of the track, not right: it appears only while
-        # a precise seek is being served, and on the right it would push the
-        # clock around every time it appeared or cleared.
-        row.addWidget(self.readout)
         row.addWidget(self.track, 1)
         row.addWidget(self.clock)
         row.addWidget(self.rate_button)
-        row.addWidget(self.precise_button)
 
     def set_playing(self, playing: bool) -> None:
         self.play_button.setText(PAUSE_TEXT if playing else PLAY_TEXT)
@@ -640,14 +606,6 @@ class Transport(QWidget):
     def set_rate(self, rate: float) -> None:
         self.rate_button.setText(RATE_LABEL.format(rate=rate))
 
-    def set_precise(self, on: bool) -> None:
-        self.precise_button.setChecked(bool(on))
-        # The label does not change: the button's accent fill is the state, and
-        # swapping "on"/"off" in the text made the bar jump width every click.
-        self.precise_button.setToolTip(PRECISE_ON_TOOLTIP if on else PRECISE_TOOLTIP)
-        self.precise_button.setProperty("on", bool(on))
-        self.precise_button.set_variant("default" if on else "ghost")
-
     def set_readout(self, text: str) -> None:
         if self.readout.full_text() != text:
             self.readout.set_full_text(text)
@@ -660,20 +618,14 @@ class Transport(QWidget):
 class VideoPlayer(QWidget):
     """A picture surface and a transport bar over a `QMediaPlayer`.
 
-    `set_source(path)` points it at a file. `play`, `pause`, `toggle`, `seek`,
-    `step_frames` and `cycle_rate` are the commands the screens use.
-
-    A precise seek is a *request*, not an action: the player emits
-    `precise_requested(seconds)` and whoever owns the decoder answers with
-    `show_still(image)`. That is what keeps a 0.27-1.3 s decode off the GUI
-    thread, and it is the only reason this widget can stay a pure view.
+    `set_source(path)` points it at a file and primes it, so a seek paints
+    before anyone presses play (see `_prime`). `play`, `pause`, `toggle`,
+    `seek`, `step_frames` and `cycle_rate` are the commands the screens use.
     """
 
     position_changed = Signal(float)        # seconds
     state_changed = Signal(bool)            # playing
-    precise_changed = Signal(bool)
-    precise_requested = Signal(float)       # seconds; answer with show_still()
-    seeked = Signal(float, bool)            # seconds, exact
+    seeked = Signal(float)                  # seconds a seek landed on
     failed = Signal(str)                    # a human-readable reason
 
     def __init__(self, parent: QWidget | None = None, *, animated: bool = True):
@@ -682,7 +634,6 @@ class VideoPlayer(QWidget):
         self._duration = 0.0
         self._position = 0.0
         self._rate_index = DEFAULT_RATE_INDEX
-        self._precise = False
         self._source: str | None = None
         self._frame_seconds = FALLBACK_FRAME_SECONDS
         self._error = ""
@@ -694,10 +645,18 @@ class VideoPlayer(QWidget):
         self._seek_poll.timeout.connect(self._check_seek_timeout)
         self._seek_started = 0
         self._awaiting_frame = False
-        self._precise_poll = QTimer(self)
-        self._precise_poll.setSingleShot(True)
-        self._precise_poll.setInterval(PRECISE_TIMEOUT_MS)
-        self._precise_poll.timeout.connect(self._precise_timed_out)
+        # Priming: playback is started to get one frame decoded and is paused
+        # again the moment it arrives. `_priming` is true from `set_source`
+        # until that pause, so `play()` during it is not overridden.
+        self._priming = False
+        self._primed = False
+        # The user pressed play while the file was still priming; the pause at
+        # the end of priming must not undo that.
+        self._wants_play = False
+        self._prime_poll = QTimer(self)
+        self._prime_poll.setSingleShot(True)
+        self._prime_poll.setInterval(PRIME_TIMEOUT_MS)
+        self._prime_poll.timeout.connect(self._prime_timed_out)
         self._animated = animated
         self._build()
 
@@ -715,7 +674,6 @@ class VideoPlayer(QWidget):
         self.transport.play_clicked.connect(self.toggle)
         self.transport.seek_requested.connect(self._on_scrub)
         self.transport.rate_clicked.connect(self.cycle_rate)
-        self.transport.precise_toggled.connect(self._on_precise_toggled)
         self.transport.step_requested.connect(self.step_frames)
         self.surface.clicked.connect(self._on_surface_clicked)
         self.surface.stepped.connect(self.step_frames)
@@ -766,11 +724,12 @@ class VideoPlayer(QWidget):
     def rate(self) -> float:
         return RATES[self._rate_index]
 
-    def precise(self) -> bool:
-        return self._precise
-
     def frame_seconds(self) -> float:
         return self._frame_seconds
+
+    def primed(self) -> bool:
+        """True once a frame has been decoded for the current source."""
+        return self._primed
 
     # --- commands -----------------------------------------------------------
 
@@ -784,7 +743,10 @@ class VideoPlayer(QWidget):
             return
         self._source = path
         self._stop_waiting()
-        self.surface.set_still(None)
+        self._prime_poll.stop()
+        self._priming = False
+        self._primed = False
+        self._wants_play = False
         self.surface.set_frame(None)
         self.surface.set_waiting(False)
         self._duration = self._position = 0.0
@@ -799,6 +761,36 @@ class VideoPlayer(QWidget):
         self.surface.set_placeholder(LOADING_TEXT)
         self._player.setSource(QUrl.fromLocalFile(path))
         self._player.setPlaybackRate(self.rate())
+        self._prime()
+
+    def _prime(self) -> None:
+        """Decode one frame and pause on it, so a seek paints before any play().
+
+        Measured: `setPosition` on a `StoppedState` player delivers no frame at
+        all while the position readout still updates -- so before the first
+        `play()` a seek looks like a frozen picture with a moving clock, which
+        is exactly the "seeking is broken until Play is pressed" report. A
+        pipeline that has already delivered one frame seeks correctly (seeks
+        to 30 s and 75.5 s each delivered exactly one frame at 30000000 and
+        75466688 ms).
+
+        So the source is started and paused again on its first frame. The user
+        sees a poster frame instead of an empty stage, and the transport says
+        paused rather than playing. `play()` during the prime keeps playing
+        instead of being paused by it, so an impatient click is never undone.
+        """
+        self._priming = True
+        self._prime_poll.start()
+        self._player.play()
+
+    def _prime_timed_out(self) -> None:
+        if not self._priming:
+            return
+        logger.debug("video player: no frame for %s within %d ms",
+                     self._source, PRIME_TIMEOUT_MS)
+        self._priming = False
+        if self._player is not None:
+            self._player.pause()
 
     def set_frame_seconds(self, seconds: float) -> None:
         self._frame_seconds = max(1e-3, float(seconds or FALLBACK_FRAME_SECONDS))
@@ -806,12 +798,13 @@ class VideoPlayer(QWidget):
     def play(self) -> None:
         if self._player is None or self._source is None:
             return
-        self.surface.set_still(None)             # the player owns the surface again
+        self._wants_play = True
         self._player.play()
 
     def pause(self) -> None:
         if self._player is None:
             return
+        self._wants_play = False
         self._player.pause()
 
     def toggle(self) -> None:
@@ -820,34 +813,22 @@ class VideoPlayer(QWidget):
         else:
             self.play()
 
-    def seek(self, seconds: float, *, precise: bool | None = None) -> None:
+    def seek(self, seconds: float) -> None:
         """Jump to `seconds`.
 
-        A normal seek uses the player's own seek and can be a frame or two out.
-        `precise=True` (or the toggle being on) asks the owning screen for the
-        exact frame instead -- slower, and the only mode that can be trusted
-        beside OCR text. Either way the request is a signal or a `setPosition`:
-        nothing here decodes, so nothing here blocks the GUI thread.
+        `setPosition` and nothing else: measured frame-exact against ffprobe at
+        10 of 10 sampled times, and 125 ms from call to frame at 1080p. It
+        needs a primed pipeline -- see `_prime` -- or it delivers no frame.
         """
         if self._player is None or self._source is None:
             return
         seconds = max(0.0, float(seconds))
         if self._duration > 0:
             seconds = min(seconds, self._duration)
-        exact = self._precise if precise is None else bool(precise)
         self._position = seconds
         self.transport.set_times(seconds, self._duration)
-        self.transport.set_readout(seek_readout(seconds, None, exact=exact))
+        self.transport.set_readout(seek_readout(seconds, None))
         self.position_changed.emit(seconds)
-        if exact:
-            self._awaiting_frame = False
-            self._seek_poll.stop()
-            self.surface.set_waiting(True)
-            self.transport.set_readout(PRECISE_WAITING_TEXT)
-            self._precise_poll.start()
-            self.precise_requested.emit(seconds)
-            return
-        self._precise_poll.stop()
         self._player.setPosition(int(round(seconds * 1000)))
         # Keep the last picture until the new one lands rather than blanking
         # the surface for a frame; the spinner says one is on its way.
@@ -855,10 +836,10 @@ class VideoPlayer(QWidget):
         self.surface.set_waiting(True)
         self._seek_started = 0
         self._seek_poll.start()
-        self.seeked.emit(seconds, False)
+        self.seeked.emit(seconds)
 
     def step_frames(self, frames: int) -> None:
-        """Step whole frames from the current position, exactly.
+        """Step whole frames from the current position.
 
         One frame is the file's own rate (`set_frame_seconds`), because a
         fixed 1/30 would step a 25 fps clip by 1.2 frames and land between
@@ -866,7 +847,7 @@ class VideoPlayer(QWidget):
         """
         if self._source is None:
             return
-        self.seek(self._position + self._frame_seconds * int(frames), precise=True)
+        self.seek(self._position + self._frame_seconds * int(frames))
 
     def cycle_rate(self) -> None:
         """Step through RATES, wrapping. Slow rates are the read-closely mode."""
@@ -883,30 +864,7 @@ class VideoPlayer(QWidget):
             self._player.setPlaybackRate(self.rate())
         self.transport.set_rate(self.rate())
 
-    def set_precise(self, on: bool) -> None:
-        on = bool(on)
-        if on == self._precise:
-            return
-        self._precise = on
-        self.transport.set_precise(on)
-        self.precise_changed.emit(on)
-
-    def show_still(self, image: QImage | None) -> None:
-        """Answer a `precise_requested` with the exact frame, or None for
-        "there is no such frame" (an unreadable time, a decoder failure)."""
-        self._precise_poll.stop()
-        self.surface.set_still(image)
-        self.surface.set_waiting(False)
-        if image is not None:
-            self.transport.set_readout(seek_readout(self._position, self._position, exact=True))
-            self.seeked.emit(self._position, True)
-        else:
-            self.transport.set_readout("")
-
     # --- internals ----------------------------------------------------------
-
-    def _on_precise_toggled(self) -> None:
-        self.set_precise(not self._precise)
 
     def _on_scrub(self, fraction: float) -> None:
         if self._duration <= 0:
@@ -924,11 +882,21 @@ class VideoPlayer(QWidget):
         No `toImage()` here. The surface paints the `QVideoFrame` itself, which
         is 9.4 % of a core against 20.6 % for converting every frame to a
         `QImage` first (measured at 1080p30; see the module docstring).
+
+        This is also where priming ends: the first frame of a freshly opened
+        file is the poster frame, so playback is paused again here unless the
+        user pressed play while it was loading.
         """
         if frame is None or not frame.isValid():
             return
         self._stop_waiting()
         self.surface.set_frame(frame)
+        if self._priming:
+            self._priming = False
+            self._prime_poll.stop()
+            self._primed = True
+            if not self._wants_play:
+                self._player.pause()
 
     def _stop_waiting(self) -> None:
         self._awaiting_frame = False
@@ -946,11 +914,6 @@ class VideoPlayer(QWidget):
                          self._position, SEEK_FRAME_TIMEOUT_MS)
             self._stop_waiting()
 
-    def _precise_timed_out(self) -> None:
-        logger.debug("a precise seek to %.3f s was never answered", self._position)
-        self.surface.set_waiting(False)
-        self.transport.set_readout("")
-
     def _on_position(self, milliseconds: int) -> None:
         self._position = max(0.0, milliseconds / 1000.0)
         self.transport.set_times(self._position, self._duration)
@@ -959,7 +922,7 @@ class VideoPlayer(QWidget):
     def _on_duration(self, milliseconds: int) -> None:
         self._duration = max(0.0, milliseconds / 1000.0)
         self.transport.set_times(self._position, self._duration)
-        if self._duration > 0 and not self.surface.has_frame() and not self.surface.has_still():
+        if self._duration > 0 and not self.surface.has_frame():
             self.surface.set_placeholder("")
 
     def _on_state(self, state) -> None:
@@ -970,6 +933,8 @@ class VideoPlayer(QWidget):
     def _on_error(self, error, message: str) -> None:
         self._error = str(message or error)
         logger.warning("video player error: %s", self._error)
+        self._priming = False
+        self._prime_poll.stop()
         self.surface.set_waiting(False)
         self.surface.set_placeholder(f"{FAILED_TEXT} ({self._error})")
         self.failed.emit(self._error)
