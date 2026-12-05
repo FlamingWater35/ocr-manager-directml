@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.theme import tokens
+from app.views.ffmpeg_update_row import FfmpegRow
 from app.views.folder_settings_fields import (
     EXTRACTION_FIELDS,
     LABELS_SECTION,
@@ -64,6 +65,7 @@ from app.views.folder_settings_fields import (
     MASK_KEY,
     MASK_NOTE,
     SECTIONS,
+    TOOLS_SECTION,
     ChoiceCombo,
     DoubleSpinBox,
     Field,
@@ -75,6 +77,9 @@ from app.views.folder_settings_fields import (
 from app.widgets.base import Button, ElidedLabel, SegmentedControl, Toggle
 
 TITLE = "⚙ Folder settings"
+# The row's key in the last section: what it names, and what it explains.
+FFMPEG_KEY = "ffmpeg"
+FFMPEG_NOTE = "Used to decode every video. It ships with the app; updating it never needs an install."
 # Lengths below are the mockup's own pixels; every use goes through
 # `tokens.px()`, so the sheet grows with the rest of the window.
 MAX_WIDTH = 760
@@ -110,6 +115,7 @@ class FolderSettingsSheet(QWidget):
         self._pending: dict[str, object] = {}          # field -> the project its uncommitted edit belongs to
         self._sections: list[Section] = []
         self._scrolling = False
+        self._ffmpeg_checked = False        # the Tools row asks GitHub on first open only
         self.setObjectName("FolderSettings")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -208,6 +214,18 @@ class FolderSettingsSheet(QWidget):
                 self.mask_label = QLabel()
                 self.mask_label.setProperty("kvRole", "value")
                 section.add_row(MASK_KEY, self.mask_label, MASK_NOTE)
+            if title == TOOLS_SECTION:
+                # The ffmpeg pair belongs to the installation, not to a folder,
+                # so its row lives in the last section with the other settings
+                # that apply to everything -- see app/views/ffmpeg_update_row.py
+                # for why it is a row here rather than a window of its own.
+                #
+                # Built without a check: the sheet is constructed with the
+                # window, and asking GitHub then would cost every launch a
+                # request nobody asked for. `open()` runs the first check the
+                # first time the user actually opens the sheet.
+                self.ffmpeg_row = FfmpegRow(autocheck=False)
+                section.add_row(FFMPEG_KEY, self.ffmpeg_row, FFMPEG_NOTE)
             if index == 0:
                 self.warning_label = QLabel()
                 self.warning_label.setObjectName("Note")
@@ -288,6 +306,12 @@ class FolderSettingsSheet(QWidget):
         if self._controller.project is None:
             return
         self._sync()
+        # The ffmpeg row checks once, the first time the sheet is opened --
+        # not at construction, which happens with the window (see the row's
+        # `autocheck=False` above).
+        if not self._ffmpeg_checked:
+            self._ffmpeg_checked = True
+            self.ffmpeg_row.check()
         target = self.target_geometry()
         if self.isHidden():
             self.warning_label.hide()

@@ -31,7 +31,7 @@ from core.project import Brightness, Crop, FileEntry, FolderSettings, Media, Pro
 NAMES = ["ep01.mkv", "ep02.mkv", "ep03.mkv", "ep04.mkv", "ep05.mkv"]
 WAIT_MS = 5000
 BOTH_OFF = "At least one of dialogue or labels must be on."
-SECTIONS = ["What to extract", "OCR engine", "Labels", "Performance", "Auto-pilot"]
+SECTIONS = ["What to extract", "OCR engine", "Labels", "Performance", "Auto-pilot", "Tools"]
 ROW_KEYS = {
     "What to extract": ["Dialogue subtitles", "Positioned labels / nameplates"],
     "OCR engine": ["Language", "Model size", "Create subfolder", "Confidence threshold",
@@ -44,6 +44,8 @@ ROW_KEYS = {
                    "Minimum repeating segment", "Merge repeating silences", "Crop width (% of frame)",
                    "Crop vertical padding (% of frame height)", "Crop minimum height (% of frame height)",
                    "Subtitle band starts at (% from top)"],
+    # Not a folder setting: the ffmpeg pair belongs to the installation.
+    "Tools": ["ffmpeg"],
 }
 # FolderSettings fields with no editor: B9 does not list frames_to_skip / use_gpu
 # (the old app never exposed them either), label_mask_crops is the read-only mask

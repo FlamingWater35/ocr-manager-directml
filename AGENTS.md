@@ -90,12 +90,15 @@ app/            the PySide6 window — the only layer that may import Qt
   controller.py   ProjectController: the one object views talk to
   engine.py       engine_problem() / decoder_problem() for the startup banner
   updates.py      the app's own update check: releases/latest -> "↑ x.y.z available"
+  ffmpeg_update.py  the views' door to core.ffmpeg_update (check + install a build)
   views/          the workbench UI (top bar, queue, stage, inspector, tabs, episode screens)
     player.py       the built-in video player (QMediaPlayer + QVideoSink, painted)
     video_view.py   the Video stage tab, and the VideoLink that a clicked still seeks
+    ffmpeg_update_row.py  the "ffmpeg" row in Folder settings' Tools section
   widgets/base.py, theme/{tokens,qss}.py    the design system
 core/           Qt-free domain: detectors, jobs, project model, runtime paths
   ffmpeg.py       the one place that decides which ffmpeg/ffprobe to use
+  ffmpeg_update.py  fetch/replace the bundled ffmpeg pair (GitHub, SHA-256, zip)
   proc.py         hidden_child() / TEXT_ENCODING for every child process
   detect/         crop, brightness, confirm, lines, vad, ocr_view, ranges/
   jobs/           runner (lanes/events), detect_jobs, run, apply, autopilot, view_cache
@@ -104,7 +107,7 @@ core/           Qt-free domain: detectors, jobs, project model, runtime paths
 videocr/        Qt-free OCR pipeline: capture, engine, engine_registry, video, api, label_scanner
 packaging/      build.py (Windows bundle + installer), installer.iss, launcher.c
 tools/          fidelity_check.py (goldens), bench.py
-tests/          68 modules + tests/ui/ 21 modules + tests/fixtures/
+tests/          68 modules + tests/ui/ 25 modules + tests/fixtures/
 ```
 
 ## Architecture rules

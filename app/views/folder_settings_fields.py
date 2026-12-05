@@ -60,6 +60,10 @@ LABELS_NOTE = "With labels off, the label mask regions and their thresholds are 
 AUTOPILOT_NOTE = "These tune detections that start after a change; ↻ Re-detect redoes a file."
 EXTRACTION_FIELDS = ("dialogue_enabled", "labels_enabled")
 LABELS_SECTION = "Labels"
+# The last section holds the rows that are not folder settings at all -- the
+# ffmpeg pair belongs to the installation. It is named for what it is rather
+# than "About", so the nav entry says what a user finds under it.
+TOOLS_SECTION = "Tools"
 MASK_KEY = "Mask regions"
 MASK_NOTE = "Blacked out before labels are searched, e.g. a channel logo"
 
@@ -180,6 +184,10 @@ SECTIONS: tuple[tuple[str, tuple[Field, ...], str], ...] = (
         _percent("bottom_half_cutoff", "Subtitle band starts at (% from top)",
                  "Text above this line is not taken for subtitles", percent=True),
     ), AUTOPILOT_NOTE),
+    # No `Field`s: this section's rows are widgets, not folder values (the
+    # ffmpeg pair belongs to the installation). `_build_content` adds them by
+    # name; see app/views/ffmpeg_update_row.py for the row itself.
+    (TOOLS_SECTION, (), ""),
 )
 
 
