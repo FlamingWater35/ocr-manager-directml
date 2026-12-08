@@ -224,15 +224,26 @@ class Stage(QWidget):
         on the tab it came from, so two tabs read as active at once (the
         defect in the screenshot that prompted this). Programmatic switches
         -- the model changing under a tab, the inspector asking for one --
-        leave the focus alone: stealing it from a page the user is typing in
-        would be worse than the mismatch. `_focus_is_in_tab_bar` is what
-        draws that line."""
+        leave the focus alone when it is somewhere else on the window:
+        stealing it from a page the user is typing in would be worse than the
+        mismatch. `_focus_is_in_tab_bar` is what draws that line.
+
+        `window.focusWidget()` rather than `hasFocus()` is what draws it
+        correctly while the window is inactive. A widget whose window is not
+        active answers False to `hasFocus()` even though the window still
+        remembers it as the focus widget, and activating the window restores
+        it -- so a switch made while the app was in the background came back
+        to the foreground with the ring on the tab the user left (a
+        brightness-flagged episode opening its review on Brightness, with
+        Crop still ringed). The remembered widget is the one the user will
+        see ringed, so it is the one to move."""
         if not self._focus_is_in_tab_bar():
             return
         self._buttons[index].setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _focus_is_in_tab_bar(self) -> bool:
-        return any(button.hasFocus() for button in self._buttons)
+        remembered = self.window().focusWidget()
+        return any(button is remembered for button in self._buttons)
 
     def _apply_focus_policy(self) -> None:
         """The bar is ONE tab stop, like every real tab bar.

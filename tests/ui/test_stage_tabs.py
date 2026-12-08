@@ -142,6 +142,51 @@ def test_a_programmatic_switch_does_not_steal_the_focus_from_a_page(qapp):
         stage.deleteLater()
 
 
+def test_a_switch_while_the_window_is_inactive_moves_the_ring_too(qapp):
+    """The window remembers its focus widget while it is inactive, and
+    activating it restores that widget -- so a switch made in the background
+    came back to the front with the ring on the tab the user left. The
+    reported case: the review opened on Brightness for a brightness-flagged
+    episode and Crop was still ringed.
+
+    `hasFocus()` is False for every widget of an inactive window, so the
+    "is the focus in the bar" test has to ask the window, not the buttons."""
+    window = QWidget()
+    stage = Stage(StubController(), [StubTab(title) for title in TITLES])
+    QVBoxLayout(window).addWidget(stage)
+    window.resize(900, 300)
+    try:
+        window.show()
+        window.activateWindow()
+        qapp.processEvents()
+        assert window.isActiveWindow()
+
+        stage.tab_buttons()[0].setFocus(Qt.FocusReason.OtherFocusReason)
+        qapp.processEvents()
+        assert _focused_index(stage) == 0
+
+        other = QWidget()
+        other.resize(160, 80)
+        other.show()
+        other.activateWindow()
+        qapp.processEvents()
+        assert not window.isActiveWindow(), "the rest of this test needs an inactive window"
+        assert window.focusWidget() is stage.tab_buttons()[0], "the window still remembers the tab"
+
+        stage.set_current(1)
+        qapp.processEvents()
+
+        other.close()
+        window.activateWindow()
+        qapp.processEvents()
+        _assert_one_active_tab(stage)
+        assert window.isActiveWindow()
+        assert _focused_index(stage) == 1, "the ring must follow the fill, not the tab left behind"
+    finally:
+        window.close()
+        window.deleteLater()
+
+
 def test_the_tab_bar_is_one_tab_stop(qapp):
     """Tab enters the bar on the current tab and leaves again; only the
     current tab accepts Tab focus, or Tab would walk the bar and leave the
