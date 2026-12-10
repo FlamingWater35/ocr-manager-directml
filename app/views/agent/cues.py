@@ -241,7 +241,13 @@ class CuePanel(QWidget):
         self.filter.current_changed.connect(self._on_filter_changed)
         header.addWidget(self.filter)
 
-        self.view = QListView()
+        # Parent the list at construction. A bare QListView added to a
+        # QStackedLayout that is not installed yet is shown by Qt as a
+        # parentless 256x192 window -- the blank "OCR Manager" frame that
+        # flashed up when the Subtitle Agent opened. `tests/ui/
+        # test_stray_windows.py::test_the_agent_cue_list_has_a_parent...`
+        # pins it.
+        self.view = QListView(self)
         self.view.setObjectName("AgentCueList")
         self.view.setModel(self._model)
         self.view.setItemDelegate(CueDelegate(self))
