@@ -47,7 +47,11 @@ def test_hidden_child_is_create_no_window_on_windows_and_nothing_elsewhere(monke
     monkeypatch.setattr(sys, "platform", "darwin")
     assert hidden_child() == {}
     monkeypatch.setattr(sys, "platform", "win32")
-    assert hidden_child() == {"creationflags": 0x08000000}          # subprocess.CREATE_NO_WINDOW
+    hidden = hidden_child()
+    assert hidden["creationflags"] == 0x08000000       # subprocess.CREATE_NO_WINDOW
+    startup = hidden["startupinfo"]
+    assert startup.dwFlags & subprocess.STARTF_USESHOWWINDOW
+    assert startup.wShowWindow == subprocess.SW_HIDE
     assert TEXT_ENCODING == {"encoding": "utf-8", "errors": "replace"}
 
 

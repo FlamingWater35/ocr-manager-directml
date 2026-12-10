@@ -25,7 +25,20 @@ TEXT_ENCODING = {"encoding": "utf-8", "errors": "replace"}
 
 def hidden_child() -> dict:
     """subprocess.run()/Popen() kwargs that start a child without a console
-    window on Windows; empty everywhere else."""
+    window on Windows; empty everywhere else.
+
+    `CREATE_NO_WINDOW` is the primary switch. `STARTF_USESHOWWINDOW` with
+    `SW_HIDE` is the second: a launcher that forwards its own startup info can
+    otherwise still map a console before the flags are applied, which is the
+    "small window flashes" a user sees when several frame grabs start at once.
+    Both are harmless for a child that has no console to begin with.
+    """
     if sys.platform == "win32":
-        return {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", _CREATE_NO_WINDOW)}
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        return {
+            "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", _CREATE_NO_WINDOW),
+            "startupinfo": startupinfo,
+        }
     return {}

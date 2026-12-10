@@ -882,6 +882,13 @@ RULES_THAT_SET_A_FONT_SIZE = [
     # The former literals.
     "QWidget#Chip QLabel", "QLabel#ProjectPath", "QLabel#OcrText", "QLabel#FeedText",
     "QPlainTextEdit#LogBody", "QLabel#FolderSettingsScope",
+    # The Subtitle Agent page and its setup dialog.
+    "QLabel#AgentScope", "QLabel#AgentFile", "QLabel#AgentSource, QLabel#AgentTarget",
+    "QLabel#AgentNotice", "QLabel#AgentCueTime", "QLabel#AgentSourceLine",
+    '#AgentInspector QLabel[formLabel="true"]',
+    "#AgentEditor, #AgentExcerpts", "#AgentExcerpts", "#AgentCheck", "#AgentPresetCombo",
+    "#AgentGlossary QHeaderView::section", "QLabel#AgentSettingsTitle",
+    "QLabel#AgentSettingsScope", '#AgentSettings QLabel[formLabel="true"]',
 ]
 
 

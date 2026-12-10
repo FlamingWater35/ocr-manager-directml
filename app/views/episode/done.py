@@ -77,6 +77,7 @@ class DoneView(QWidget):
     review_requested = Signal()
     open_another_requested = Signal()
     retry_requested = Signal()
+    agent_requested = Signal()
 
     def __init__(self, controller, parent: QWidget | None = None, *,
                  open_url: Callable[[QUrl], object] | None = None, animated: bool = True):
@@ -104,17 +105,21 @@ class DoneView(QWidget):
             column.addWidget(label)
 
         buttons = QHBoxLayout()
-        buttons.setSpacing(tokens.px(6))
+        buttons.setSpacing(tokens.px(5))
         buttons.addStretch(1)
         self.retry_button = Button(TRY_AGAIN, "primary")
         self.folder_button = Button(SHOW_IN_FOLDER)
         self.ass_button = Button(OPEN_ASS)
+        self.agent_button = Button("Agent", "ghost", small=True)
+        self.agent_button.setToolTip("Translate and typeset this episode in the Subtitle Agent")
         self.another_button = Button(OPEN_ANOTHER, "primary")
         self.retry_button.clicked.connect(self.retry_requested)
         self.folder_button.clicked.connect(self.show_in_folder)
         self.ass_button.clicked.connect(self.open_output)
+        self.agent_button.clicked.connect(self.agent_requested)
         self.another_button.clicked.connect(self.open_another_requested)
-        for button in (self.retry_button, self.folder_button, self.ass_button, self.another_button):
+        for button in (self.retry_button, self.folder_button, self.ass_button, self.agent_button,
+                       self.another_button):
             buttons.addWidget(button)
         buttons.addStretch(1)
         column.addSpacing(tokens.px(4))
@@ -220,6 +225,7 @@ class DoneView(QWidget):
         self.retry_button.setVisible(not ok)
         self.another_button.set_variant("primary" if ok else "default")
         self.ass_button.setEnabled(has_output)
+        self.agent_button.setEnabled(has_output)
 
     def showEvent(self, event) -> None:
         super().showEvent(event)

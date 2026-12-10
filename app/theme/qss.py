@@ -261,7 +261,7 @@ QPushButton#SegmentItem[on="true"] {{
     color: {tokens.TXT};
     border: 1px solid {tokens.LINE2};
 }}
-""".strip("\n") + "\n" + _views_stylesheet() + "\n" + _folder_settings_stylesheet() + "\n" + _run_stylesheet()
+""".strip("\n") + "\n" + _views_stylesheet() + "\n" + _folder_settings_stylesheet() + "\n" + _agent_stylesheet() + "\n" + _run_stylesheet()
 
 
 def _views_stylesheet() -> str:
@@ -561,6 +561,266 @@ QLabel#RecentDetail {{
     font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
 }}
 """.strip("\n")
+
+
+def _agent_stylesheet() -> str:
+    """The Subtitle Agent page, in the workbench's own vocabulary.
+
+    The page is a stage and an inspector, not a panel with its own header:
+    the head is the stage head's background and hairline, the cue list is
+    stage content, and the inspector repeats the review inspector's `PANEL`,
+    left hairline and uppercase scope. The empty state and the setup dialog
+    are built from the same tokens.
+    """
+    return f"""
+/* -- Subtitle Agent ------------------------------------------------- */
+#AgentPage, #AgentBody, #AgentWorkspace, #AgentStage, #AgentPreviewBox {{
+    background-color: {tokens.BG};
+}}
+#AgentFrameStrip {{
+    background-color: {tokens.BG};
+}}
+QLabel#AgentFrame {{
+    background-color: {tokens.PANEL2};
+    border: 1px solid {tokens.LINE};
+    border-radius: {tokens.RADIUS_THUMB}px;
+    color: {tokens.DIM2};
+}}
+QLabel#AgentFrame:hover {{
+    border-color: {tokens.ACC_DIM};
+}}
+#AgentHead {{
+    background-color: {tokens.BG};
+    border-bottom: 1px solid {tokens.LINE};
+}}
+QLabel#AgentScope {{
+    color: {tokens.ACC};
+    font-size: {_font_px(tokens.FONT_SIZE_SCOPE)}px;
+    font-weight: 600;
+}}
+QLabel#AgentFile {{
+    color: {tokens.TXT};
+    font-size: {_font_px(tokens.FONT_SIZE_MD)}px;
+    font-weight: {tokens.FONT_WEIGHT_PROJ};
+}}
+QLabel#AgentSource, QLabel#AgentTarget {{
+    color: {tokens.DIM2};
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+}}
+QLabel#AgentNotice {{
+    color: {tokens.OK};
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+    background: transparent;
+}}
+#AgentEmpty {{
+    background-color: {tokens.BG};
+}}
+QLabel#AgentEmptyTitle {{
+    color: {tokens.TXT};
+}}
+#AgentCuePanel {{
+    background-color: {tokens.BG};
+    border-top: 1px solid {tokens.LINE};
+}}
+#AgentCueList {{
+    background-color: transparent;
+    border: none;
+    outline: 0;
+}}
+#AgentCueList::item {{
+    border: none;
+}}
+QWidget#AgentInspector {{
+    background-color: {tokens.PANEL};
+    border-left: 1px solid {tokens.LINE};
+}}
+#AgentTabHolder, #AgentPages, #AgentPages > QWidget, #AgentPageScroll {{
+    background-color: transparent;
+}}
+#AgentPageScroll {{
+    border: none;
+}}
+#AgentPageScroll > QWidget > QWidget {{
+    background-color: transparent;
+}}
+QLabel#AgentCueTime {{
+    color: {tokens.TXT};
+    font-size: {_font_px(tokens.FONT_SIZE_MD)}px;
+    font-weight: {tokens.FONT_WEIGHT_PROJ};
+}}
+QLabel#AgentSourceLine {{
+    background-color: {tokens.PANEL2};
+    color: {tokens.DIM};
+    border: 1px solid {tokens.LINE};
+    border-radius: {tokens.RADIUS_BTN}px;
+    padding: {tokens.px(6)}px {tokens.px(8)}px;
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+}}
+#AgentInspector QLabel[formLabel="true"] {{
+    color: {tokens.DIM};
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+}}
+/* The agent's editors are their own surface: the native combo box padding is
+   too tight beside the stage-head buttons and the inspector labels. */
+#AgentPage QComboBox,
+#AgentPage QAbstractSpinBox,
+#AgentPage QLineEdit,
+#AgentSettings QComboBox,
+#AgentSettings QAbstractSpinBox,
+#AgentSettings QLineEdit {{
+    background-color: {tokens.BG};
+    color: {tokens.TXT};
+    border: 1px solid {tokens.LINE2};
+    border-radius: {tokens.RADIUS_TAG}px;
+    padding: {tokens.px(3)}px {tokens.px(8)}px;
+    selection-background-color: {tokens.ACC_DIM};
+    selection-color: {tokens.TXT};
+}}
+#AgentPage QComboBox:hover,
+#AgentPage QAbstractSpinBox:hover,
+#AgentPage QLineEdit:hover,
+#AgentSettings QComboBox:hover,
+#AgentSettings QAbstractSpinBox:hover,
+#AgentSettings QLineEdit:hover {{
+    border-color: {tokens.DIM2};
+}}
+#AgentPage QComboBox:focus,
+#AgentPage QAbstractSpinBox:focus,
+#AgentPage QLineEdit:focus,
+#AgentSettings QComboBox:focus,
+#AgentSettings QAbstractSpinBox:focus,
+#AgentSettings QLineEdit:focus {{
+    border-color: {tokens.ACC};
+}}
+#AgentPage QComboBox::drop-down {{
+    width: {tokens.px(20)}px;
+    border: none;
+}}
+#AgentPage QComboBox QAbstractItemView,
+#AgentSettings QComboBox QAbstractItemView {{
+    background-color: {tokens.PANEL2};
+    color: {tokens.TXT};
+    border: 1px solid {tokens.LINE2};
+    selection-background-color: {tokens.ROW_SELECTED};
+    selection-color: {tokens.TXT};
+    outline: none;
+}}
+#AgentInspector QPlainTextEdit,
+#AgentSettings QPlainTextEdit {{
+    padding: {tokens.px(6)}px {tokens.px(8)}px;
+}}
+#AgentInspector QAbstractSpinBox {{
+    background-color: {tokens.BG};
+    color: {tokens.TXT};
+    border: 1px solid {tokens.LINE2};
+    border-radius: {tokens.RADIUS_BTN}px;
+    padding: {tokens.px(2)}px {tokens.px(4)}px;
+}}
+#AgentInspector QAbstractSpinBox::up-button,
+#AgentInspector QAbstractSpinBox::down-button {{
+    width: 0;
+    border: none;
+}}
+#AgentEditor, #AgentExcerpts {{
+    background-color: {tokens.BG};
+    color: {tokens.TXT};
+    border: 1px solid {tokens.LINE2};
+    border-radius: {tokens.RADIUS_BTN}px;
+    padding: {tokens.px(5)}px {tokens.px(7)}px;
+    font-size: {_font_px(tokens.FONT_SIZE_BODY)}px;
+    selection-background-color: {tokens.ACC};
+    selection-color: {tokens.PRIMARY_TEXT};
+}}
+#AgentEditor:focus {{
+    border-color: {tokens.ACC};
+}}
+#AgentExcerpts {{
+    color: {tokens.DIM};
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+}}
+#AgentGlossary {{
+    background-color: transparent;
+    border: none;
+    gridline-color: {tokens.LINE};
+    selection-background-color: {tokens.ROW_SELECTED};
+    selection-color: {tokens.TXT};
+}}
+#AgentGlossary::item {{
+    padding: {tokens.px(3)}px;
+}}
+#AgentGlossary QHeaderView::section {{
+    background-color: {tokens.PANEL2};
+    color: {tokens.DIM2};
+    border: none;
+    border-bottom: 1px solid {tokens.LINE};
+    padding: {tokens.px(4)}px;
+    font-size: {_font_px(tokens.FONT_SIZE_XS)}px;
+}}
+#AgentCheck {{
+    color: {tokens.DIM};
+    font-size: {_font_px(tokens.FONT_SIZE_XS)}px;
+    background: transparent;
+    spacing: {tokens.px(5)}px;
+}}
+#AgentStageSplit::handle {{
+    background-color: {tokens.LINE};
+}}
+#AgentStageSplit::handle:vertical {{
+    height: {tokens.px(1)}px;
+}}
+#AgentPresetCombo {{
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+}}
+#AgentSettings {{
+    background-color: {tokens.BG};
+}}
+#AgentSettingsHead {{
+    background-color: {tokens.PANEL};
+    border-bottom: 1px solid {tokens.LINE};
+}}
+QLabel#AgentSettingsTitle {{
+    color: {tokens.TXT};
+    font-size: {_font_px(tokens.FONT_SIZE_PROJ)}px;
+    font-weight: {tokens.FONT_WEIGHT_PROJ};
+}}
+QLabel#AgentSettingsScope {{
+    color: {tokens.DIM2};
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+}}
+QWidget#AgentSettingsNav {{
+    background-color: {tokens.PANEL};
+    border-right: 1px solid {tokens.LINE};
+}}
+QWidget#AgentSettingsBody, QScrollArea#AgentSettingsScroll,
+QScrollArea#AgentSettingsScroll > QWidget#qt_scrollarea_viewport,
+QWidget#AgentSettingsContent {{
+    background-color: {tokens.BG};
+    border: none;
+}}
+#AgentSettings QListWidget,
+#AgentSettings QPlainTextEdit {{
+    background-color: {tokens.BG};
+    color: {tokens.TXT};
+    border: 1px solid {tokens.LINE2};
+    border-radius: {tokens.RADIUS_BTN}px;
+}}
+#AgentSettings QLabel[formLabel="true"] {{
+    color: {tokens.DIM};
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+}}
+#AgentPresetList::item {{
+    padding: {tokens.px(5)}px {tokens.px(6)}px;
+    border-radius: {tokens.RADIUS_XS}px;
+}}
+#AgentPresetList::item:selected {{
+    background-color: {tokens.ROW_SELECTED};
+    color: {tokens.TXT};
+}}
+#AgentSettingsFooter {{
+    background-color: {tokens.PANEL};
+    border-top: 1px solid {tokens.LINE};
+}}
+"""
 
 
 def _run_stylesheet() -> str:

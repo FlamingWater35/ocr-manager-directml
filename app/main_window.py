@@ -93,12 +93,14 @@ from PySide6.QtWidgets import (
 )
 
 from app.controller import ProjectController, UnsupportedProjectVersion
+from app.agent_controller import AgentController
 from app.engine import decoder_problem, engine_problem
 from app.logbook import PIPELINE_LOG
 from app.state_text import can_mark_reviewed, can_run_proof
 from app.theme import tokens
 from app.updates import UpdateChecker
 from app.views.activity import ActivityStrip
+from app.views.agent import AgentView
 from app.views.banner import Banner
 from app.views.episode import DoneView, PrepareView, WorkingView
 from app.views.folder_settings import FolderSettingsSheet
@@ -133,6 +135,8 @@ DEFAULT_SIZE = (1440, 900)
 WARM_LOOKAHEAD = 8
 OPEN_FAILED_TITLE = "Could not open this folder"
 SAVE_FAILED_TITLE = "Not saved"
+AGENT_NO_FILE_TITLE = "Subtitle Agent"
+AGENT_NO_FILE_TEXT = "Select a video in the queue first, then open the Subtitle Agent."
 CRASH_TITLE = "Something went wrong — details are in Logs (Pipeline)."
 NEWER_VERSION_TEXT = ("This folder was saved by a newer version of OCR Manager (project version {version}). "
                       "Update the app to open it.")
@@ -265,6 +269,11 @@ class MainWindow(QMainWindow):
         self.update_checker = update_checker if update_checker is not None else UpdateChecker(self)
         self.update_checker.available.connect(self._on_update_available)
         self._update_timer: QTimer | None = None
+        # The Subtitle Agent is opt-in and lazy: its runner thread, drafts and
+        # page only exist once the user opens it, so a launch that never uses
+        # the agent costs nothing and needs no provider configuration.
+        self.agent_controller: AgentController | None = None
+        self.agent_view: AgentView | None = None
 
         self._connect()
         self.quit_action = self._shortcut("Quit", "Ctrl+Q", self.close)
@@ -323,6 +332,8 @@ class MainWindow(QMainWindow):
         self.done_view.review_requested.connect(self.show_episode_review)
         self.done_view.retry_requested.connect(self.start_run)
         self.done_view.open_another_requested.connect(self.choose_episode)
+        self.done_view.agent_requested.connect(self.open_agent)
+        self.topbar.agent_requested.connect(self.open_agent)
         controller.run_changed.connect(self._on_run_changed)
 
     # --- folders --------------------------------------------------------------------------
@@ -398,6 +409,8 @@ class MainWindow(QMainWindow):
             self.choose_folder()
 
     def _on_project_opened(self, path: str) -> None:
+        if self.agent_view is not None and self.modes.currentWidget() is self.agent_view:
+            self.agent_view.set_active(False)
         name = self.controller.episode_name()
         remember_path(path)
         record_recent(path, episode=name is not None,
@@ -433,6 +446,8 @@ class MainWindow(QMainWindow):
             self.error_banner.hide()
 
     def _on_project_closed(self) -> None:
+        if self.agent_view is not None:
+            self.agent_view.set_active(False)
         self.setWindowTitle(APP_NAME)
         self.open_view.refresh_recents()
         self.centre.setCurrentWidget(self.open_view)
@@ -450,6 +465,18 @@ class MainWindow(QMainWindow):
         self.controller.set_view_file(name, self._upcoming(name))
         self.stage.set_file(name)
         self.inspector.set_file(name)
+        if self._agent_page_visible() and name:
+            # The queue stays the window's file switcher on the agent page too:
+            # leaving it pointing at one file while the page showed another was
+            # the one state the workbench never has. A run owns its file until
+            # it ends, so switching waits rather than quietly binding a new
+            # source under a working job.
+            if self.agent_controller is not None and self.agent_controller.is_running():
+                self.error_banner.show_message(
+                    "Agent is working",
+                    "Finish or cancel this draft before opening another file.", "warn")
+            else:
+                self.open_agent(name, focus=False)
         self._sync_actions()
 
     def _upcoming(self, name) -> list[str]:
@@ -472,15 +499,22 @@ class MainWindow(QMainWindow):
         widget consumes keys, Space not while the file is PENDING or a value
         it needs is missing, and T not while that file's proof is already
         running or its metadata has not been read (ruling C4: T and the
-        inspector's "T run" button are one command)."""
+        inspector's "T run" button are one command).
+
+        The Subtitle Agent page owns its own keys while it is on screen, so
+        both shortcuts step aside there rather than acting on a file the user
+        is not looking at."""
         name = self._current_file()
         has_file = name is not None and name in self.controller.names()
         focused = QApplication.focusWidget()
         editing = consumes_keys(focused) or self.folder_settings.contains_focus(focused)
+        on_agent = self.agent_view is not None and self.modes.currentWidget() is self.agent_view
         entry = self.controller.entry(name) if has_file else None
-        self.proof_action.setEnabled(has_file and not editing and not self.controller.proof_pending(name)
+        self.proof_action.setEnabled(has_file and not editing and not on_agent
+                                     and not self.controller.proof_pending(name)
                                      and can_run_proof(entry))
-        self.review_action.setEnabled(has_file and not editing and can_mark_reviewed(entry))
+        self.review_action.setEnabled(has_file and not editing and not on_agent
+                                      and can_mark_reviewed(entry))
 
     def _current_file(self) -> str | None:
         """The file Space and T act on: the episode's, else the queue's selection."""
@@ -517,6 +551,67 @@ class MainWindow(QMainWindow):
     def _run_pages(self) -> tuple[QWidget, ...]:
         return (self.run_view, self.working_view, self.done_view)
 
+    # --- the Subtitle Agent page -------------------------------------------------------------
+
+    def open_agent(self, name: str | None = None, *, focus: bool = True) -> None:
+        """Open the Subtitle Agent on `name` (or the current selection).
+
+        Built lazily: the page, its runner thread and its settings only exist
+        after this call, so a user who never translates pays for none of it.
+        The page follows the queue's selection (the queue stays the file
+        switcher), except while a run owns its file -- then switching waits
+        for the run to finish or be cancelled.
+        """
+        project = self.controller.project
+        if project is None:
+            return
+        name = name or self._current_file()
+        if name is None:
+            self.error_banner.show_message(AGENT_NO_FILE_TITLE, AGENT_NO_FILE_TEXT, "warn")
+            return
+        if name not in project.files:
+            self.error_banner.show_message(AGENT_NO_FILE_TITLE, AGENT_NO_FILE_TEXT, "warn")
+            return
+        if self.agent_view is None:
+            self.agent_controller = AgentController(self.controller, self)
+            self.agent_view = AgentView(self.agent_controller, animated=True)
+            self.agent_view.back_requested.connect(self._leave_agent)
+            self.agent_view.open_review_requested.connect(self._open_review_from_agent)
+            self.modes.addWidget(self.agent_view)
+        if not self.agent_view.bind(name):
+            reason = (self.agent_controller.source_error() if self.agent_controller is not None
+                      else None) or AGENT_NO_FILE_TEXT
+            self.error_banner.show_message(AGENT_NO_FILE_TITLE, reason, "warn")
+            return
+        self._show_page(self.agent_view)
+        self.agent_view.set_active(True)
+        self.agent_view.refresh()
+        if focus:
+            self.agent_view.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._sync_actions()
+
+    def _leave_agent(self) -> None:
+        if self.agent_view is not None:
+            self.agent_view.set_active(False)
+        if self._episode_mode:
+            self._show_page(self.review_area)
+        else:
+            self.modes.setCurrentIndex(MODE_REVIEW)
+            self.topbar.set_mode(MODE_REVIEW)
+        self._sync_actions()
+
+    def _open_review_from_agent(self) -> None:
+        if self.agent_view is not None:
+            self.agent_view.set_active(False)
+        if self._episode_mode:
+            self.show_episode_review()
+        else:
+            self.set_mode(MODE_REVIEW)
+        self._sync_actions()
+
+    def _agent_page_visible(self) -> bool:
+        return self.agent_view is not None and self.modes.currentWidget() is self.agent_view
+
     def set_mode(self, mode: int) -> None:
         """MODE_REVIEW (stage + inspector) or MODE_RUN (the Run view; for an
         episode, Working while its run is on and Done after it). The Folder
@@ -524,6 +619,8 @@ class MainWindow(QMainWindow):
         if not self._episode_mode:
             if mode == MODE_RUN:
                 self.folder_settings.close_sheet()
+            if self.agent_view is not None and self.modes.currentWidget() is self.agent_view:
+                self.agent_view.set_active(False)
             self.modes.setCurrentIndex(mode)
             self.topbar.set_mode(mode)
             return
@@ -543,11 +640,17 @@ class MainWindow(QMainWindow):
             return None
         pages = {self.prepare_view: "prepare", self.review_area: "review", self.working_view: "working",
                  self.done_view: "done"}
+        if self.agent_view is not None:
+            pages[self.agent_view] = "agent"
         return pages.get(self.modes.currentWidget())
 
     def _show_page(self, page: QWidget) -> None:
         if page in self._run_pages():
             self.folder_settings.close_sheet()
+        if self.agent_view is not None and page is not self.agent_view:
+            # Hiding the page is not the same as closing it: the preview and
+            # its timers keep running unless the view is told it is inactive.
+            self.agent_view.set_active(False)
         self.modes.setCurrentWidget(page)
         self.topbar.set_mode(MODE_RUN if page in self._run_pages() else MODE_REVIEW)
 
@@ -737,6 +840,10 @@ class MainWindow(QMainWindow):
         # notice their cancel; the window goes away first rather than sit
         # frozen on screen for those seconds.
         self.hide()
+        if self.agent_view is not None:
+            self.agent_view.set_active(False)
+        if self.agent_controller is not None:
+            self.agent_controller.shutdown()
         self.run_view.shutdown()
         self.controller.shutdown()
         event.accept()
