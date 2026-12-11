@@ -16,7 +16,6 @@ from __future__ import annotations
 import pytest
 from PySide6.QtWidgets import QApplication, QWidget
 
-from app.views.agent.cues import CuePanel
 from app.views.episode import DoneView, PrepareView, ScriptPanel, WorkingView
 from app.views.episode.script import ScriptPanel as ScriptPanelDirect
 
@@ -100,21 +99,5 @@ def test_the_follow_pill_has_a_parent_before_it_is_shown(qapp):
         assert button.parent() is not None
         assert not button.isWindow()
         assert button.isVisibleTo(panel)
-    finally:
-        panel.close()
-
-
-def test_the_agent_cue_list_has_a_parent_before_it_is_shown(qapp):
-    """`CuePanel` used to construct its `QListView` without a parent and add
-    it to a `QStackedLayout` that was not installed yet. Qt showed the list
-    then: a parentless 256x192 window titled `OCR Manager`, visible for the
-    first agent build only, because the layout reparented it afterwards and
-    the finished widget looked correct. This is the same defect as the
-    launch flash, one layout layer deeper, so it gets the same assertion:
-    the widget must have a parent at construction, not after the fact."""
-    panel = CuePanel()
-    try:
-        assert panel.view.parent() is panel
-        assert not panel.view.isWindow()
     finally:
         panel.close()

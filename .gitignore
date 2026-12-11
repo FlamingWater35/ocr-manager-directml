@@ -46,7 +46,6 @@ Fonts/
 *.md
 !README.md
 !AGENTS.md
-!DESIGN.md
 # Project skills for agents working in this checkout: they are instructions
 # about this repository, so they belong with it rather than in a user profile.
 !/.dsh/skills/**/*.md

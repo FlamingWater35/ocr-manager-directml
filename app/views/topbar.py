@@ -115,7 +115,6 @@ class TopBar(QWidget):
     logs_requested = Signal()
     start_requested = Signal()
     open_requested = Signal()
-    agent_requested = Signal()          # the Subtitle Agent page
     mode_changed = Signal(int)          # 0 Review, 1 Run
     update_requested = Signal()         # the "↑ x.y.z available" button was clicked
 
@@ -154,9 +153,6 @@ class TopBar(QWidget):
 
         self.settings_button = Button(FOLDER_SETTINGS_TEXT, "ghost")
         self.settings_button.clicked.connect(self.folder_settings_requested)
-        self.agent_button = Button("Subtitle Agent", "ghost")
-        self.agent_button.setToolTip("Translate and typeset the finished subtitles with an AI provider")
-        self.agent_button.clicked.connect(self.agent_requested)
         self.logs_button = Button("⤓ Logs", "ghost")
         self.logs_button.clicked.connect(self.logs_requested)
         self.start_error_label = ElidedLabel()
@@ -177,13 +173,12 @@ class TopBar(QWidget):
         self.update_button.clicked.connect(self.update_requested)
         self.update_button.hide()
         self._update_url = ""
-        layout.addWidget(self.agent_button)
         layout.addWidget(self.settings_button)
         layout.addWidget(self.logs_button)
         layout.addWidget(self.update_button)
         layout.addWidget(self.start_error_label)
-        for button in (self.agent_button, self.settings_button, self.logs_button, self.update_button,
-                       self.start_button, self.pause_button, self.stop_button):
+        for button in (self.settings_button, self.logs_button, self.update_button, self.start_button,
+                       self.pause_button, self.stop_button):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         for button in (self.start_button, self.pause_button, self.stop_button):
             layout.addWidget(button)
@@ -247,7 +242,7 @@ class TopBar(QWidget):
         snapshot = controller.run_snapshot() if is_open else None
         run_active = snapshot is not None and not snapshot.finished
         episode = controller.episode_name() if is_open else None
-        for widget in (self.agent_button, self.settings_button, self.start_button):
+        for widget in (self.settings_button, self.start_button):
             widget.setVisible(is_open and not run_active)
         self._chips.setVisible(is_open and not run_active and episode is None)
         self.settings_button.setText(FOLDER_SETTINGS_TEXT if episode is None else EPISODE_SETTINGS_TEXT)
