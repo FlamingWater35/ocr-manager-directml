@@ -234,42 +234,58 @@ test as the specification and read it before you work around it.
 
 ## Real-world test media (`test_media/`, git-ignored)
 
-The project keeps three real clips in `test_media/`, with a reference subtitle
-file beside each. **Read this before comparing any subtitle file in there.**
+The project keeps three real clips in `test_media/`, each with a frame-checked
+reference `.ass` beside it. **Read this before comparing any subtitle file in
+there.**
 
 | File | What it is |
 |---|---|
-| `test_video.mkv` | 349.2 s, HEVC Main 10, 3840×1640, 25 fps, bt709 **SDR** (not HDR). Has an **embedded ASS track** (`language=eng`). |
-| `test_video.ass` | 102 Chinese lines. **VideOCR Recreated's OCR output — not truth.** |
+| `test_video.mkv` | 349.2 s, HEVC Main 10, 3840×1640, 25 fps, bt709 **SDR** (not HDR). Has an **embedded ASS English translation** (`language=eng`). |
+| `test_video.ass` | 95 Chinese `Default` dialogue cues + 11 `Label` cues (title cards/name plates), visually checked against frames; timing adjusted by the owner after the reference check. |
 | `test_video_2.mp4` | 17.5 s, HEVC Main, 3840×1608. **No embedded subtitle stream.** |
-| `test_video_2.zh.ass` | 11 Chinese lines (8 dialogue + 3 `{\pos(...)}` labels). VideOCR Recreated's output. |
-| `test_video_3.mp4` | 167.8 s, HEVC Main, **1920×1080**, 30 fps. **No embedded subtitle stream.** White glyphs with a heavy black outline over bright, busy art. |
-| `test_video_3.ass` | 81 dialogue lines, 1920×1080. A human-typed transcript (the owner's), so text and timing are close to truth; a few lines repeat and one or two spellings are loose (`chovy` is correct). |
+| `test_video_2.zh.ass` | 11 Chinese lines (7 dialogue + 4 `{\pos(...)}` labels), visually checked against frames. |
+| `test_video_3.mp4` | 167.8 s, HEVC Main, **1920×1080**, 30 fps. **No embedded subtitle stream.** White glyphs with a heavy black outline over bright, busy art; persistent bilibili watermark. |
+| `test_video_3.ass` | 81 `Default` dialogue lines, 1920×1080, visually checked against frames. No `Label` cues: the watermark and in-scene PS5 logo are not labels. |
 
-**The embedded English track in `test_video.mkv` is the ground truth** for that
-clip's text and timings — it was written by hand in Aegisub, so it is what a
-human says is on screen. `test_video.ass` is *not* that track: it is a sample of
-VideOCR Recreated's output, and the long clip's is known to have issues. Where
-they disagree, the embedded track wins; a line VideOCR Recreated missed is a
-recall failure to investigate, and a line it invented is a precision failure.
-`test_video_2.zh.ass` is the short clip's only subtitle, so it is a sample of
-expected label output rather than verified text.
+**The `.ass` file beside each clip is the reference for what the picture shows**
+(`Default` = bottom dialogue, `Label` = title cards/name plates with
+`{\pos(x,y)}` in source pixels). The three clips together have three separate
+references; `test_video_2.zh.ass`, for example, is no longer an unchecked
+competitor sample.
 
-`test_video_3.ass` is the best text reference the project has: it is a
-transcript rather than a competitor's output, and it is 1080p so a full pass
-takes ~90 s instead of hours. Compare against it by **style** (a `Label` cue and
-a `Dialogue` cue routinely share a moment, so matching on time alone scores a
-dialogue line against a name plate). Measured with the detected box
-(288, 952, 1344, 125) and the default `small` tier: 70 of 81 cues exact, mean
-similarity 0.978, 82 cues produced. Its known residual errors are the
-recogniser's, not the pipeline's: a line-final `了` reads as `7` on six lines
-(the glyph genuinely looks like one at 1080p — verified at 4× zoom, unchanged
-by any crop width or `Rec.rec_img_shape`), and `了` is sometimes dropped. The
-`medium` tier fixes most of the `了` misreads (77/81 exact) but costs 3.5× the
-time and is *worse* on `test_video_2`'s labels, which is why `small` stays the
-default.
+**The embedded English track in `test_video.mkv` is not Chinese text truth**:
+it is a hand-written English translation whose wording and cue boundaries
+sometimes differ from the Chinese hardsub. Around 2:00 the picture says
+`万年前` / `辰府`, while the English track says "Chen Nan 10,000 Years Ago".
+Use it only as a cross-language timing reference, which is what
+`tests/test_real_media.py` does.
 
-Re-extract the reference track with
+`test_video.ass` was rebuilt after checking frames: the old competitor OCR
+sample had 87 `Default` + 15 `Label`; the frame-checked reference first had
+97 + 11 and after the owner's timing pass has 95 + 11. Six
+dialogue strings were corrected, ten missing cues added, `看到晨曦高兴` retimed,
+eight non-label/in-scene detections dropped, and the real labels restored
+(`TOMB OF FALLEN GODS`, `前情提要`, `第一集`, `百花谷`, `辰南`, `万年前`, `辰府`,
+`雨馨`, `晨曦`, `央锦国国都`, `开元城`). `test_video_3.ass` has four text
+corrections (trailing `一`, spaces in `我去 牛来...` and `时夜 你...`, full-width
+parentheses); its existing `別`/`沒` glyph choices were kept.
+`test_video_2.zh.ass` needed no text changes (7 dialogue + 4 labels).
+
+The check was per cue at frame midpoints, plus boundary-frame strips for every
+added/retimed cue; the short clip also got 1-second timeline grids. Existing
+cue times were kept unless visibly wrong: this is not a frame-exact re-time of
+every boundary. Clip 3 is still the best text reference. Before the dialogue
+candidate fix, the saved 1080p `small`-tier pass covered 79/81 cues (63 exact,
+16 non-exact including spacing/glyph variants, 2 missed), mean similarity
+0.9708, with one false `Label` (`LPSS`, a PS5 logo). After the fixes, the pass
+covers 81/81 (65 exact, 16 non-exact, 0 missed), mean similarity 0.9715,
+produces 76 `Default` cues with 0 false labels; `test_video_2` label-only
+emits all 4 labels. The earlier
+70/81, 0.978 figure was against the old transcript. `medium` fixes most `了`
+misreads but costs 3.5× the time and is worse on `test_video_2`'s labels, so
+`small` stays the default.
+
+Re-extract the English translation with
 `bin\ffmpeg.exe -y -i test_media\test_video.mkv -map 0:s:0 -c:s copy out.ass`.
 The tests that need these clips carry the `needs_real_media` marker and skip
 when the folder is absent.

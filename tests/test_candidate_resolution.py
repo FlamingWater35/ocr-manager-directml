@@ -102,6 +102,75 @@ def test_empty_candidates_never_blank_out_a_subtitle():
     assert timing_of(target) == before
 
 
+def test_an_empty_original_reading_is_rescued_by_the_first_legible_candidate():
+    """A blank first tracked frame must not be frozen in as "confidence 100".
+
+    Measured on test_video_3: at 1:22.90 the first tracked frame is still
+    motion-blurred and OCR returns nothing; the next frame reads 喂 at 0.999.
+    The empty target used to trip the >= conf_threshold skip via its sentinel
+    confidence of 100, so the subtitle was lost. The first (chronological)
+    non-empty candidate above the empty-target floor must win; a later
+    confident misread must not replace the first legible frame.
+    """
+    target = make_target([("", 1.0)])
+    assert target.text == ""
+    v = make_video([target])
+
+    ocr = FakeOCR({
+        "c0": [],
+        "c1": reading(("喂", 0.999)),
+        "c2": reading(("哦对7", 0.99)),
+    })
+    v._resolve_candidates(ocr, ["c0", "c1", "c2"], target,
+                          CONF_THRESHOLD, CONF_THRESHOLD_PERCENT)
+
+    assert ocr.batches == [["c0", "c1", "c2"]]
+    assert target.text == "喂"
+    assert target.confidence == pytest.approx(0.999)
+
+
+def test_an_empty_original_skips_a_low_confidence_candidate_for_a_clear_one():
+    target = make_target([("", 1.0)])
+    v = make_video([target])
+
+    ocr = FakeOCR({
+        "c0": reading(("喂", 0.70)),
+        "c1": reading(("喂", 0.96)),
+    })
+    v._resolve_candidates(ocr, ["c0", "c1"], target,
+                          CONF_THRESHOLD, CONF_THRESHOLD_PERCENT)
+
+    assert target.text == "喂"
+    assert target.confidence == pytest.approx(0.96)
+
+
+def test_an_empty_original_stays_empty_when_no_candidate_is_legible():
+    target = make_target([("", 1.0)])
+    v = make_video([target])
+
+    ocr = FakeOCR({"c0": [], "c1": reading(("喂", 0.60))})
+    v._resolve_candidates(ocr, ["c0", "c1"], target,
+                          CONF_THRESHOLD, CONF_THRESHOLD_PERCENT)
+
+    assert target.text == ""
+    assert target.confidence == pytest.approx(1.0)
+
+
+def test_an_empty_original_rejects_a_single_digit_transition():
+    """A fading glyph can read as "1"; that is not a one-character subtitle."""
+    target = make_target([("", 1.0)])
+    v = make_video([target])
+
+    ocr = FakeOCR({
+        "c0": reading(("1", 0.887)),
+        "c1": reading(("1", 0.95)),
+    })
+    v._resolve_candidates(ocr, ["c0", "c1"], target,
+                          CONF_THRESHOLD, CONF_THRESHOLD_PERCENT)
+
+    assert target.text == ""
+
+
 def test_each_batch_slot_resolves_against_its_own_subtitle():
     """Slot i's candidates must reach pred_frames[base + i], nothing else."""
     a = make_target([("第一句", 0.60)])

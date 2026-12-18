@@ -7,7 +7,7 @@ git-ignored -- see `test_media/README.md`).
 What they pin, and why each number is what it is:
 
 - **The crop box on both clips.** `test_media/test_video.mkv` is 4K 10-bit HEVC
-  with a hand-written embedded English track; `test_video_2.mp4` is a short 4K
+  with a hand-written embedded English translation track; `test_video_2.mp4` is a short 4K
   clip. Before the shape filter (`core/detect/crop.py:_drop_tall_polys`) BOTH
   returned `box=None`: a hand silhouette was unioned into the subtitle band on
   the long clip (`ceiling-exceeded+multiple-positions?`) and shared a frame
@@ -26,9 +26,11 @@ What they pin, and why each number is what it is:
 The end-to-end check is deliberately a WINDOW, not the whole file: the full
 349 s 4K pass takes hours, and cue quality is just as well established over a
 contiguous stretch that is known to carry dialogue. It asserts that the
-produced Chinese cues line up with the embedded English track's timings -- the
-strongest statement available, because the two are independent sources (one is
-OCR of the picture, the other is what a human transcribed).
+produced Chinese cues line up with the embedded English track's timings -- a
+cross-language timing check, not a text check: one side is OCR of the Chinese
+hardsub, the other is a separately authored English translation that carries
+timings for the same dialogue. The Chinese text reference is the `.ass` beside
+the clip (see `test_media/README.md`).
 
 Run with::
 

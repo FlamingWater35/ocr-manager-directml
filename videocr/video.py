@@ -143,6 +143,20 @@ def _candidates_admitted(frame) -> int:
 # is for lead by 20 points and more).
 CANDIDATE_CONFIDENCE_MARGIN = 10.0
 
+# A subtitle starts tracking on the first frame with enough edge energy, which
+# can be the motion-blurred frame before the glyphs are legible. A blank OCR
+# result used to be treated as confidence 100 ("nothing found") and locked the
+# subtitle to that blank first frame. On test_video_3 this lost the short cue
+# 喂 at 1:22.93 and almost the whole 哦对了 at 0:09.67. Offer a candidate on
+# each of the first few similar frames as well as on the 4 Hz schedule, so a
+# later sharp frame exists to rescue an empty first reading; the resolver
+# prefers the first of those that is confidently non-empty. Six frames is
+# 0.2 s at 30 fps: on test_video_3 the cue 哦对了 does not become legible
+# until frame 4 after tracking starts, and is solid from frames 4-5 (0.85,
+# 0.83) before the model settles on the wrong 哦对7 from frame 8 onward.
+CANDIDATE_EARLY_FRAMES = 6
+EMPTY_TARGET_MIN_CONFIDENCE = 80.0
+
 # Maximum gap between frames to merge into same subtitle (in seconds)
 # 0.3s allows for occasional OCR failures without splitting subtitles
 SUBTITLE_MERGE_GAP_SECONDS = 0.3
@@ -403,9 +417,15 @@ class Video:
         # batch_candidates[i] holds the candidate frames offered for the
         # subtitle whose first frame is batch_frames[i].
         batch_candidates = []
+        # Candidates from the first few frames after tracking starts. They are
+        # kept apart from the scheduled best-of-N set: their only purpose is
+        # to rescue an empty first OCR reading, and they must not change the
+        # vote for an ordinary non-empty low-confidence subtitle.
+        batch_early_candidates = []
         # Candidates for the subtitle currently being tracked by the producer;
         # attached to the tail batch slot when that subtitle ends.
         pending_candidates = []
+        pending_early_candidates = []
 
         # Profiling variables
         self._ocr_time = 0.0
@@ -571,7 +591,9 @@ class Video:
                         # candidates to the batch slot they belong to.
                         if batch_candidates:
                             batch_candidates[-1].extend(pending_candidates)
+                            batch_early_candidates[-1].extend(pending_early_candidates)
                         pending_candidates = []
+                        pending_early_candidates = []
                         break
                     elif msg_type == "extend":
                         # Similar frame - extend end_index and pts_end of previous
@@ -584,6 +606,11 @@ class Video:
                             self.pred_frames[-1].pts_end = pts
                         if progress is not None:
                             progress.update(1)          # see the note on "frame" below
+                    elif msg_type == "early_candidate":
+                        candidate = msg[1]
+                        if (len(pending_early_candidates) < CANDIDATE_EARLY_FRAMES
+                                and len(pending_early_candidates) < _candidates_admitted(candidate)):
+                            pending_early_candidates.append(candidate)
                     elif msg_type == "candidate":
                         # Buffer an alternative reading for the CURRENT subtitle.
                         # Whether it gets OCR'd is decided when the subtitle's
@@ -602,7 +629,9 @@ class Video:
                         # complete: hand its candidates to its batch slot.
                         if batch_candidates:
                             batch_candidates[-1].extend(pending_candidates)
+                            batch_early_candidates[-1].extend(pending_early_candidates)
                         pending_candidates = []
+                        pending_early_candidates = []
 
                         # Flush a full batch only at this subtitle boundary, so
                         # a slot is never closed while candidates are still
@@ -610,7 +639,7 @@ class Video:
                         if len(batch_frames) >= BATCH_SIZE:
                             batch_base = len(self.pred_frames)
                             self._process_batch(ocr, batch_frames, batch_start_indices, batch_end_indices, batch_pts_start, batch_pts_end, conf_threshold_percent)
-                            self._resolve_batch_candidates(ocr, batch_candidates, batch_base, conf_threshold, conf_threshold_percent)
+                            self._resolve_batch_candidates(ocr, batch_candidates, batch_base, conf_threshold, conf_threshold_percent, batch_early_candidates)
                             self._emit_pending_subtitles(subtitle_callback)
                             batch_frames = []
                             batch_start_indices = []
@@ -618,6 +647,7 @@ class Video:
                             batch_pts_start = []
                             batch_pts_end = []
                             batch_candidates = []
+                            batch_early_candidates = []
 
                         frame, frame_idx, pts = msg[1], msg[2], msg[3]
                         batch_frames.append(frame)
@@ -626,6 +656,7 @@ class Video:
                         batch_pts_start.append(pts)
                         batch_pts_end.append(pts)
                         batch_candidates.append([])
+                        batch_early_candidates.append([])
                         if progress is not None:
                             # The consumer counts the frames it RECEIVES, and
                             # the producer counts only the ones it drops, so
@@ -642,7 +673,7 @@ class Video:
             if batch_frames:
                 batch_base = len(self.pred_frames)
                 self._process_batch(ocr, batch_frames, batch_start_indices, batch_end_indices, batch_pts_start, batch_pts_end, conf_threshold_percent)
-                self._resolve_batch_candidates(ocr, batch_candidates, batch_base, conf_threshold, conf_threshold_percent)
+                self._resolve_batch_candidates(ocr, batch_candidates, batch_base, conf_threshold, conf_threshold_percent, batch_early_candidates)
 
             # Emit any remaining subtitles (all frames finalized)
             self._emit_pending_subtitles(subtitle_callback, emit_last=True)
@@ -768,7 +799,7 @@ class Video:
             pred_frame.pts_end = pts_end
             self.pred_frames.append(pred_frame)
 
-    def _resolve_batch_candidates(self, ocr, batch_candidates: list, base: int, conf_threshold: int, conf_threshold_percent: float) -> None:
+    def _resolve_batch_candidates(self, ocr, batch_candidates: list, base: int, conf_threshold: int, conf_threshold_percent: float, batch_early_candidates: list | None = None) -> None:
         """Resolve buffered candidates for every slot of the batch just OCR'd.
 
         `batch_candidates[i]` belongs to the subtitle that `_process_batch`
@@ -778,20 +809,24 @@ class Video:
         BATCH_SIZE, which is what makes the result reproducible.
         """
         for offset, candidates in enumerate(batch_candidates):
-            if not candidates:
+            early = (batch_early_candidates[offset]
+                     if batch_early_candidates is not None and offset < len(batch_early_candidates)
+                     else [])
+            if not candidates and not early:
                 continue
             index = base + offset
             if index >= len(self.pred_frames):
                 break
             self._resolve_candidates(ocr, candidates, self.pred_frames[index],
-                                     conf_threshold, conf_threshold_percent)
+                                     conf_threshold, conf_threshold_percent,
+                                     early_candidates=early)
 
-    def _resolve_candidates(self, ocr, candidates: list, target, conf_threshold: int, conf_threshold_percent: float) -> None:
+    def _resolve_candidates(self, ocr, candidates: list, target, conf_threshold: int, conf_threshold_percent: float, early_candidates: list | None = None) -> None:
         """Improve one subtitle's text using its buffered alternative frames.
 
-        Runs only when the subtitle's own first reading scored below
-        conf_threshold. Timing is never modified: only `text`, `lines` and
-        `confidence` of the existing PredictedFrames are replaced.
+        Runs when the subtitle's own first reading scored below
+        conf_threshold, or was empty. Timing is never modified: only `text`,
+        `lines` and `confidence` of the existing PredictedFrames are replaced.
 
         Selection is agreement-first. Every candidate is an independent frame
         of the *same* subtitle, so several frames reading the same string is
@@ -802,9 +837,19 @@ class Video:
         by a real margin; and never when it merely drops a word the original
         was confident about.
         """
-        if not candidates:
+        # An empty OCR result carries the sentinel confidence 100 ("nothing
+        # found"), but it is the opposite of a high-confidence reading. It is
+        # exactly the case candidates exist to repair.
+        if target.text and self._confidence_pct(target) >= conf_threshold:
             return
-        if self._confidence_pct(target) >= conf_threshold:
+        # Early candidates are used only for an empty first reading. For an
+        # ordinary low-confidence subtitle they would add correlated frames
+        # from the motion-blurred start to the vote, changing the measured
+        # schedule of the existing best-of-N path (clip 3 gained two
+        # regressions when they participated).
+        if not target.text and early_candidates:
+            candidates = list(early_candidates) + list(candidates)
+        if not candidates:
             return
 
         ocr_start_time = time.perf_counter()
@@ -814,8 +859,11 @@ class Video:
             results = ocr.ocr(candidates)
         self._ocr_time += time.perf_counter() - ocr_start_time
 
-        # The original reading votes alongside the candidates.
-        readings = [target]
+        # The original reading votes alongside the candidates. An empty
+        # original is a failed reading, not a vote: including it would let
+        # its sentinel confidence block every real candidate.
+        readings = [target] if target.text else []
+        alternatives = []
         for pred_data in results:
             alt = PredictedFrames(target.start_index, [pred_data],
                                   conf_threshold_percent, self.lang,
@@ -824,7 +872,28 @@ class Video:
             # never be allowed to win and blank out a subtitle that has text.
             if not alt.lines:
                 continue
+            alternatives.append(alt)
             readings.append(alt)
+        if not target.text:
+            # The first tracked frame was often motion-blurred before the
+            # glyphs settled. The early candidates are chronological, so the
+            # first confidently non-empty one is the earliest legible reading
+            # of this same subtitle. (Measured: 哦对了 reads 0.85 in an early
+            # candidate before later frames settle on a high-confidence misread.)
+            for alt in alternatives:
+                text = alt.text.strip()
+                # A transitional glyph can read as one digit/punctuation
+                # character (a spurious "1" at 0:42.06 scored 0.887 between
+                # two real cues). One-character CJK/alphanumeric readings
+                # such as 喂 remain legitimate.
+                plausible = len(text) >= 2 or text.isalpha()
+                if (plausible
+                        and self._confidence_pct(alt) >= EMPTY_TARGET_MIN_CONFIDENCE):
+                    target.lines = alt.lines
+                    target.text = alt.text
+                    target.confidence = alt.confidence
+                    return
+            return
         if len(readings) < 2:
             return
 
@@ -1064,6 +1133,9 @@ class Video:
                                     if not _put_cancellable(queue, ("candidate", frame.copy(), i + ocr_start, current_pts), cancel_event):
                                         break
                                     candidates_sent += 1
+                                if frames_in_subtitle <= CANDIDATE_EARLY_FRAMES:
+                                    if not _put_cancellable(queue, ("early_candidate", frame.copy(), i + ocr_start, current_pts), cancel_event):
+                                        break
                                 if not _put_cancellable(queue, ("extend", i + ocr_start, current_pts), cancel_event):
                                     break
                                 prev_grey = grey
@@ -1091,6 +1163,9 @@ class Video:
                                 if not _put_cancellable(queue, ("candidate", frame.copy(), i + ocr_start, current_pts), cancel_event):
                                     break
                                 candidates_sent += 1
+                            if frames_in_subtitle <= CANDIDATE_EARLY_FRAMES:
+                                if not _put_cancellable(queue, ("early_candidate", frame.copy(), i + ocr_start, current_pts), cancel_event):
+                                    break
                             if not _put_cancellable(queue, ("extend", i + ocr_start, current_pts), cancel_event):
                                 break
                             prev_grey = grey
