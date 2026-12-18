@@ -21,12 +21,14 @@ canvas nudges with the arrows).
 exception raised in a slot: the Pipeline log and a dismissible banner.
 
 An update check runs 2.5 s after the window exists (`UPDATE_DELAY_MS`), on a
-daemon thread, and a newer release is offered as a small button in the top
-bar -- "↑ 3.0.2 available" -- which opens its GitHub page. It is an offer and
-never a prompt: no dialog, no banner, nothing that takes focus, and a build
-that is up to date looks exactly as it did before the feature. See
-`app/updates.py` for why the check reads the redirect of
-`releases/latest` rather than the API.
+daemon thread.  A newer release puts a small dot on the settings button and
+appears in Settings's Tools section; the start screen shows no offer.  A
+writable Windows bundle offers "Update to x.y.z", downloads it with a
+progress bar, and asks before restarting through the silent native helper.
+A build that cannot replace itself offers a button to its release page
+instead.  Nothing interrupts the user until they click Update.  See
+`app/updates.py` for why the check reads the redirect of `releases/latest`
+rather than the API.
 
 "⚙ Folder settings" opens the sheet of plan 3B Task 4
 (`open_folder_settings`). It belongs to reviewing, so it never covers the
@@ -97,6 +99,7 @@ from app.engine import decoder_problem, engine_problem
 from app.logbook import PIPELINE_LOG
 from app.state_text import can_mark_reviewed, can_run_proof
 from app.theme import tokens
+import app.updates as app_updates
 from app.updates import UpdateChecker
 from app.views.activity import ActivityStrip
 from app.views.banner import Banner
@@ -150,6 +153,11 @@ RUN_QUIT_TEXT = "Stop it and quit?"
 BLOCKED_SAVE_TITLE = "Settings were not saved"
 BLOCKED_SAVE_TEXT = ("This folder's .ocr.json could not be written, so nothing you changed in this session is "
                      "on disk. Close anyway?")
+RESTART_UPDATE_TITLE = "Restart to update OCR Manager?"
+RESTART_UPDATE_TEXT = ("OCR Manager {version} has been downloaded and is ready to install.\n\n"
+                       "Restart now to finish the update?")
+UPDATE_HELPER_TITLE = "Could not start the update"
+UPDATE_HELPER_TEXT = ("OCR Manager could not hand over to its updater, so it is still open.\n\n{reason}")
 # The update check waits this long after the window is up. Two and a half
 # seconds is after the first paint, the dependency banner and the first
 # folder open (a drop, a command-line path) have had their turn -- so the
@@ -199,6 +207,8 @@ class MainWindow(QMainWindow):
         self.controller = controller if controller is not None else ProjectController(parent=self)
         self._closing = False               # the close was confirmed: never ask its questions twice
         self._open_url = open_url or QDesktopServices.openUrl
+        self._pending_update = None
+        self._update_process = None
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self._episode_mode = False
@@ -266,6 +276,7 @@ class MainWindow(QMainWindow):
         self.update_checker.available.connect(self._on_update_available)
         self._update_timer: QTimer | None = None
 
+        app_updates.start_stale_update_cleanup()
         self._connect()
         self.quit_action = self._shortcut("Quit", "Ctrl+Q", self.close)
         self.open_action = self._shortcut("Open episode…", "Ctrl+O", self.choose_episode)
@@ -314,7 +325,9 @@ class MainWindow(QMainWindow):
         self.topbar.logs_requested.connect(lambda: self.open_logs(None))
         self.topbar.start_requested.connect(self.start_run)
         self.topbar.mode_changed.connect(self.set_mode)
-        self.topbar.update_requested.connect(self._open_update_page)
+        self.folder_settings.app_update_row.release_requested.connect(self._open_update_page)
+        self.folder_settings.app_update_row.ready.connect(self._on_update_ready)
+        self.folder_settings.app_update_row.restart_requested.connect(self._on_update_restart_requested)
         self.open_view.choose_requested.connect(self.choose_folder)
         self.open_view.choose_episode_requested.connect(self.choose_episode)
         self.open_view.open_recent_requested.connect(self.open_path)
@@ -703,15 +716,49 @@ class MainWindow(QMainWindow):
 
     def _on_update_available(self, version: str, url: str) -> None:
         logger.info("offering update %s: %s", version, url)
-        self.topbar.show_update(version, url)
+        target, reason = app_updates.self_update_target()
+        if target is None:
+            logger.info("this build cannot update itself: %s", reason)
+        self.folder_settings.show_update(version, url, target)
+        self.topbar.show_update(version)
 
-    def _open_update_page(self) -> None:
-        """The update button: the release page, in the user's browser."""
-        url = self.topbar.update_url()
-        if not url:
-            return
+    def _open_update_page(self, url: str) -> None:
+        """Open an update's release page in the user's browser (the fallback
+        for builds that cannot replace themselves)."""
         logger.info("opening the release page: %s", url)
         self._open_url(QUrl(url))
+
+    def _confirm_update_restart(self, version: str) -> bool:
+        """The restart question; kept overridable so UI tests never sleep on a modal."""
+        answers = QMessageBox.StandardButton
+        return QMessageBox.question(self, RESTART_UPDATE_TITLE,
+                                    RESTART_UPDATE_TEXT.format(version=version),
+                                    answers.Yes | answers.No,
+                                    answers.Yes) == answers.Yes
+
+    def _on_update_ready(self, package) -> None:
+        """The verified bundle is staged: ask before closing to install it."""
+        if self._closing or self._run_in_progress():
+            return
+        if self._confirm_update_restart(package.version):
+            self._restart_for_update(package)
+
+    def _on_update_restart_requested(self, package) -> None:
+        if self._closing or self._run_in_progress():
+            return
+        if self._confirm_update_restart(package.version):
+            self._restart_for_update(package)
+
+    def _restart_for_update(self, package) -> None:
+        """Close through the normal closeEvent so unsaved work and a run are
+        still handled; closeEvent launches the helper only once the close is
+        accepted."""
+        if self._closing:
+            return
+        self._pending_update = package
+        self.close()
+        if self._pending_update is package and self.isVisible():
+            self._pending_update = None       # the user cancelled the close
 
     def closeEvent(self, event) -> None:
         """Quitting stops whatever is running, so it asks the same questions
@@ -733,6 +780,25 @@ class MainWindow(QMainWindow):
         # not destroy the C++ object, so the timer would otherwise still fire.
         if self._update_timer is not None:
             self._update_timer.stop()
+        if self._pending_update is not None and not self._closing:
+            event.ignore()
+            return
+        if self._pending_update is not None:
+            package = self._pending_update
+            try:
+                self._update_process = app_updates.launch_update_helper(package, os.getpid())
+                self._pending_update = None
+            except Exception as exc:                    # noqa: BLE001 - shown in the still-open window
+                logger.exception("could not start the update helper")
+                self._pending_update = None
+                self._closing = False
+                self.error_banner.show_message(
+                    UPDATE_HELPER_TITLE,
+                    UPDATE_HELPER_TEXT.format(reason=str(exc) or type(exc).__name__),
+                    "bad",
+                )
+                event.ignore()
+                return
         # The shutdown below waits (up to its timeout) for running jobs to
         # notice their cancel; the window goes away first rather than sit
         # frozen on screen for those seconds.

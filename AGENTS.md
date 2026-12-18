@@ -89,16 +89,18 @@ app/            the PySide6 window — the only layer that may import Qt
   cli.py          --self-test / --ocr-smoke / --download-models
   controller.py   ProjectController: the one object views talk to
   engine.py       engine_problem() / decoder_problem() for the startup banner
-  updates.py      the app's own update check: releases/latest -> "↑ x.y.z available"
+  updates.py      app update check + staged self-update worker (Settings, not the top bar)
   ffmpeg_update.py  the views' door to core.ffmpeg_update (check + install a build)
   views/          the workbench UI (top bar, queue, stage, inspector, tabs, episode screens)
     player.py       the built-in video player (QMediaPlayer + QVideoSink, painted)
     video_view.py   the Video stage tab, and the VideoLink that a clicked still seeks
+    app_update_row.py   the "OCR Manager" update row in Folder settings' Tools section
     ffmpeg_update_row.py  the "ffmpeg" row in Folder settings' Tools section
   widgets/base.py, theme/{tokens,qss}.py    the design system
 core/           Qt-free domain: detectors, jobs, project model, runtime paths
   ffmpeg.py       the one place that decides which ffmpeg/ffprobe to use
   ffmpeg_update.py  fetch/replace the bundled ffmpeg pair (GitHub, SHA-256, zip)
+  app_update.py   download/verify/stage the portable bundle and start its silent helper
   proc.py         hidden_child() / TEXT_ENCODING for every child process
   detect/         crop, brightness, confirm, lines, vad, ocr_view, ranges/
   jobs/           runner (lanes/events), detect_jobs, run, apply, autopilot, view_cache

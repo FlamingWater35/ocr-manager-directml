@@ -127,7 +127,7 @@ Get started instantly from the [Releases page](https://github.com/FlamingWater35
 
 Each release also lists `SHA256SUMS.txt` so you can verify the download.
 
-**Update checks.** A couple of seconds after the window opens, the app asks GitHub whether a later release exists and, if one does, puts a small **↑ x.y.z available** button in the top bar next to **Logs**. It is only an offer: nothing pops up, nothing takes focus, and the button opens the release page in your browser so you can read the notes before deciding. A build that is already current looks exactly as it did before. Set `OCR_MANAGER_UPDATE_CHECK=0` to turn the check off entirely (offline machines, or a managed install that must not make outbound requests).
+**Update checks.** A couple of seconds after the window opens, the app asks GitHub whether a later release exists. If one does, a small amber dot appears on the **⚙ Folder settings** button; opening Settings shows **OCR Manager** under **Tools** with the new version. The start screen carries no update button. In an installed or portable Windows build, **Update to x.y.z** downloads the official release zip in the background with a progress bar, verifies its SHA-256, and asks before restarting. On **Yes**, a silent helper waits for the app to close, swaps in the new bundle and relaunches it without opening a console or installer window. On **No**, the downloaded update stays ready behind **Restart to update**. A source checkout or a build whose folder is not writable cannot replace itself and shows **Open release page** instead. Set `OCR_MANAGER_UPDATE_CHECK=0` to turn the check off entirely (offline machines, or a managed install that must not make outbound requests).
 
 **Requirements:** Windows 10 build 18362 or newer / Windows 11, x64. Any DirectX 12 capable graphics adapter for GPU OCR; the CPU fallback works without one. Nothing is installed on first run — the OCR engine, its models and ffmpeg are inside the download.
 
@@ -136,6 +136,7 @@ Your data lives in `%LOCALAPPDATA%\ocr-manager`:
 | Path | What it holds |
 | :--- | :--- |
 | `logs\ocr-manager.log` | Every decision, at debug detail. Rotated at 8 MB. |
+| `logs\update-helper.log` | What the silent update helper did, or why a swap could not finish. |
 | `models\` | Models for languages whose script PP-OCRv6 does not cover (Cyrillic, Devanagari, Arabic, Thai, Greek, Korean, Tamil, Telugu, Georgian), fetched on first use. |
 
 ### 💻 Development Setup (From Source)

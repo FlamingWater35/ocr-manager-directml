@@ -1,4 +1,4 @@
-"""The update check: one redirect, one comparison, one offer in the top bar.
+"""The update check: one redirect, one comparison, one offer in Settings.
 
 Three things are pinned here, in the order they happen:
 
@@ -13,7 +13,9 @@ Three things are pinned here, in the order they happen:
   strings, plus the failures that must stay silent: a timeout, a 403, a
   portal that answers 200 with no redirect.
 - The offer. `UpdateChecker` reports on a daemon thread and `MainWindow`
-  turns that into a small button in the top bar that opens the release page.
+  marks the settings button and fills the OCR Manager row in Settings.  A
+  self-updatable bundle offers the in-app download; other builds offer the
+  release page.  The start screen carries no update button.
   The window is driven with an injected checker, so no test here touches the
   network -- `tests/ui/conftest.py` turns the real one off for the whole
   suite through `$OCR_MANAGER_UPDATE_CHECK=0`, and one test below asserts
@@ -26,19 +28,41 @@ background thread's signal is delivered by the event loop, not by a wait.
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 import urllib.error
+from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QObject, QUrl, Signal
 from PySide6.QtWidgets import QApplication
 
 from app import updates
 from app.main_window import UPDATE_DELAY_MS, MainWindow
-from app.updates import Update, UpdateChecker, check_for_update, is_newer, release_from_location, version_key
+from app.updates import (
+    SelfUpdateTask,
+    Update,
+    UpdateChecker,
+    check_for_update,
+    is_newer,
+    release_from_location,
+    version_key,
+)
 from app.version import __version__
-from app.views.topbar import update_text
+from app.views import app_update_row as row_module
+from app.views.app_update_row import (
+    AVAILABLE_TEXT,
+    BUTTON_RELEASE,
+    BUTTON_RESTART,
+    BUTTON_RETRY,
+    BUTTON_UPDATE,
+    FAILED_TEXT,
+    PREPARING_TEXT,
+    READY_TEXT,
+    RELEASE_ONLY_TEXT,
+    AppUpdateRow,
+)
 
 RELEASE = "https://github.com/FlamingWater35/ocr-manager-directml/releases/tag/v99.0.0"
 
@@ -264,6 +288,33 @@ def test_a_disabled_checker_never_starts_a_thread():
     assert checker.wait(0.1)                              # nothing to join
 
 
+def test_self_update_task_stages_off_the_gui_thread_and_reports_progress(qapp):
+    worker_threads, events, finished = [], [], []
+    package = SimpleNamespace(version="99.0.0", stage_dir="staged")
+
+    def fake_stage(target, version, tag, repository, *, progress=None, phase=None):
+        worker_threads.append(threading.current_thread().name)
+        assert (target, version, tag) == ("bundle", "99.0.0", "v99.0.0")
+        progress(25, 100)
+        phase("extracting")
+        return package
+
+    task = SelfUpdateTask("99.0.0", "v99.0.0", "bundle", stage=fake_stage)
+    task.progress.connect(lambda done, total: events.append(("progress", done, total, threading.current_thread().name)))
+    task.phase.connect(lambda phase: events.append(("phase", phase, threading.current_thread().name)))
+    task.ready.connect(lambda got: events.append(("ready", got, threading.current_thread().name)))
+    task.finished.connect(lambda: finished.append(threading.current_thread().name))
+    task.start()
+    assert _pump_until(lambda: finished)
+    assert worker_threads == ["update-download"]
+    assert events[0][0:3] == ("progress", 25, 100)
+    assert events[1] == ("phase", "extracting", threading.current_thread().name)
+    assert events[2][0] == "ready" and events[2][1] is package
+    assert all(event[-1] == threading.current_thread().name for event in events)
+    assert finished == [threading.current_thread().name]
+    assert task.wait(1.0)
+
+
 def test_the_suite_turns_the_real_check_off(qapp, monkeypatch):
     """conftest.py's `_no_update_requests` fixture, verified rather than
     trusted: a window built by a test must not schedule a request."""
@@ -271,20 +322,20 @@ def test_the_suite_turns_the_real_check_off(qapp, monkeypatch):
     try:
         assert window.update_checker.enabled() is False
         assert window._update_timer is None
-        assert window.topbar.update_button.isHidden()
+        assert not window.topbar.update_indicator_visible()
+        assert window.folder_settings.app_update_row.state() == "idle"
     finally:
         window._closing = True
         window.close()
 
 
 # --------------------------------------------------------------------------
-# The offer in the top bar
+# The offer in Settings (and only an indicator in the top bar)
 # --------------------------------------------------------------------------
 
 @pytest.fixture
 def controller(qapp, fake_runner):
-    """A real controller over the fake runner, as in test_main_window.py --
-    the window talks to nothing else, and this module drives no jobs."""
+    """A real controller over the fake runner, as in test_main_window.py."""
     from app.controller import ProjectController
 
     made = ProjectController(fake_runner, save_debounce_ms=10)
@@ -294,12 +345,7 @@ def controller(qapp, fake_runner):
 
 @pytest.fixture
 def make_window(controller):
-    """`MainWindow(controller)`, at the size the app opens at.
-
-    Declared here rather than in conftest.py because only the two modules
-    that build a window want it; the teardown is not a user, so it never
-    answers closeEvent's questions.
-    """
+    """`MainWindow(controller)`, at the size the app opens at."""
     windows = []
 
     def make(**kwargs) -> MainWindow:
@@ -327,87 +373,213 @@ def opening():
     return opened, open_url
 
 
-def test_an_available_update_becomes_a_button_that_opens_its_page(make_window, opening):
-    opened, open_url = opening
-    checker = UpdateChecker(check=lambda: Update("99.0.0", "v99.0.0", RELEASE), enabled=True)
-    window = make_window(update_checker=checker, open_url=open_url)
-    window.show()
+class _FakeTask(QObject):
+    progress = Signal(int, int)
+    phase = Signal(str)
+    ready = Signal(object)
+    failed = Signal(str)
 
-    assert window.topbar.update_button.isHidden()          # nothing to offer yet
-    checker.start()
-    assert _pump_until(lambda: not window.topbar.update_button.isHidden())
-    button = window.topbar.update_button
-    assert button.text() == "↑ 99.0.0 available"
-    assert "99.0.0" in button.toolTip()
-    assert window.topbar.update_url() == RELEASE
+    made = []
 
-    button.click()
+    def __init__(self, version, tag, target):
+        super().__init__()
+        self.version, self.tag, self.target = version, tag, target
+        self.started = False
+        _FakeTask.made.append(self)
+
+    def start(self):
+        self.started = True
+
+    def wait(self, timeout=None):
+        return False
+
+
+@pytest.fixture
+def update_row(qapp):
+    row = AppUpdateRow()
+    yield row
+    row.deleteLater()
+
+
+def test_the_row_offers_update_for_a_bundle_and_release_page_otherwise(update_row, tmp_path):
+    target = tmp_path / "bundle"
+    target.mkdir()
+    update_row.offer("99.0.0", RELEASE, str(target))
+    assert update_row.state() == "available"
+    assert update_row.note_text() == AVAILABLE_TEXT.format(version=__version__, new="99.0.0")
+    assert update_row.button_visible()
+    assert update_row.button_text() == BUTTON_UPDATE.format(new="99.0.0")
+    assert not update_row.progress_visible()
+
+    opened = []
+    update_row.release_requested.connect(opened.append)
+    update_row.offer("99.0.0", RELEASE, None)
+    assert update_row.state() == "unsupported"
+    assert update_row.note_text() == RELEASE_ONLY_TEXT.format(new="99.0.0")
+    assert update_row.button_text() == BUTTON_RELEASE
+    update_row.button.click()
     assert opened == [RELEASE]
 
 
-def test_the_update_button_takes_no_room_until_there_is_an_update(make_window, opening):
-    """A current build must look exactly as it did before this feature: the
-    button is built once, hidden, and `refresh()` -- which runs on every
-    project, file and activity signal -- leaves it alone."""
+def test_update_button_shows_a_real_progress_bar_and_then_asks_to_restart(
+        update_row, monkeypatch, tmp_path):
+    _FakeTask.made = []
+    monkeypatch.setattr(row_module, "SelfUpdateTask", _FakeTask)
+    target = tmp_path / "bundle"
+    target.mkdir()
+    update_row.offer("99.0.0", RELEASE, str(target))
+    update_row.button.click()
+    assert len(_FakeTask.made) == 1
+    task = _FakeTask.made[0]
+    assert task.started and (task.version, task.tag, task.target) == ("99.0.0", "v99.0.0", str(target))
+    assert update_row.state() == "downloading"
+    assert update_row.progress_visible() and update_row.progress_value() == 0.0
+    assert "Downloading OCR Manager 99.0.0" in update_row.note_text()
+    assert not update_row.button_visible()
+
+    update_row._on_progress(50, 200)
+    assert update_row.progress_value() == pytest.approx(0.25)
+    assert update_row.note_text().endswith("25%")
+    update_row._on_phase("extracting")
+    assert update_row.state() == "extracting"
+    assert update_row.progress_value() == 1.0
+    assert update_row.note_text() == PREPARING_TEXT.format(new="99.0.0")
+
+    ready, restarts = [], []
+    update_row.ready.connect(ready.append)
+    update_row.restart_requested.connect(restarts.append)
+    package = SimpleNamespace(version="99.0.0")
+    update_row._on_ready(package)
+    assert update_row.state() == "ready" and update_row.package() is package
+    assert update_row.note_text() == READY_TEXT.format(new="99.0.0")
+    assert update_row.button_text() == BUTTON_RESTART and update_row.button_visible()
+    assert not update_row.progress_visible()
+    assert ready == [package]
+    update_row.button.click()
+    assert restarts == [package]
+
+
+def test_a_failed_download_offers_a_retry_with_the_reason(update_row, monkeypatch, tmp_path):
+    _FakeTask.made = []
+    monkeypatch.setattr(row_module, "SelfUpdateTask", _FakeTask)
+    target = tmp_path / "bundle"
+    target.mkdir()
+    update_row.offer("99.0.0", RELEASE, str(target))
+    update_row.button.click()
+    update_row._on_failed("could not download the update")
+    assert update_row.state() == "failed"
+    assert update_row.note_text() == FAILED_TEXT.format(reason="could not download the update")
+    assert update_row.button_text() == BUTTON_RETRY
+    assert update_row.button_visible() and not update_row.progress_visible()
+    update_row.button.click()
+    assert len(_FakeTask.made) == 2
+
+
+def test_an_available_update_marks_settings_and_not_the_start_view(
+        make_window, tmp_project, monkeypatch, tmp_path, opening):
     opened, open_url = opening
+    target = tmp_path / "bundle"
+    target.mkdir()
+    monkeypatch.setattr(updates, "self_update_target", lambda env=None: (str(target), ""))
+    checker = UpdateChecker(check=lambda: Update("99.0.0", "v99.0.0", RELEASE), enabled=True)
+    window = make_window(update_checker=checker, open_url=open_url)
+    window.show()
+    QApplication.processEvents()
+    assert window.topbar.settings_button.isHidden()
+    assert not window.topbar.settings_button.isVisible()
+    assert not window.topbar.settings_indicator.isVisible()
+
+    checker.start()
+    row = window.folder_settings.app_update_row
+    assert _pump_until(lambda: row.state() == "available")
+    assert window.topbar.update_indicator_visible()
+    assert not window.topbar.settings_indicator.isVisible()       # its parent settings button is hidden
+    assert not window.topbar.settings_button.isVisible()          # the start view shows no offer
+    assert "99.0.0" in window.topbar.settings_button.toolTip()
+    assert row.button_text() == BUTTON_UPDATE.format(new="99.0.0")
+
+    window.open_folder(str(tmp_project(fixture="slay")))
+    QApplication.processEvents()
+    assert not window.topbar.settings_button.isHidden()
+    window.topbar.settings_button.click()
+    QApplication.processEvents()
+    assert window.folder_settings.isVisible()
+    assert window.topbar.settings_indicator.isVisible()
+    assert row.button_visible()
+
+
+def test_a_build_without_self_update_opens_the_release_page_from_settings(
+        make_window, monkeypatch, opening):
+    opened, open_url = opening
+    monkeypatch.setattr(updates, "self_update_target", lambda env=None: (None, "source build"))
+    checker = UpdateChecker(check=lambda: Update("99.0.0", "v99.0.0", RELEASE), enabled=True)
+    window = make_window(update_checker=checker, open_url=open_url)
+    window.show()
+    checker.start()
+    row = window.folder_settings.app_update_row
+    assert _pump_until(lambda: row.state() == "unsupported")
+    assert row.button_text() == BUTTON_RELEASE
+    assert window.topbar.update_indicator_visible()
+    row.button.click()
+    assert opened == [RELEASE]
+
+
+def test_restart_confirmation_launches_the_helper_only_after_yes(
+        make_window, monkeypatch, tmp_path, opening):
+    opened, open_url = opening
+    launches = []
+
+    def fake_launch(package, pid):
+        launches.append((package, pid))
+        return SimpleNamespace(pid=1234)
+
+    monkeypatch.setattr(updates, "launch_update_helper", fake_launch)
     window = make_window(open_url=open_url)
     window.show()
     QApplication.processEvents()
-    hidden_width = window.topbar.sizeHint().width()
+    asked = []
+    window._confirm_update_restart = lambda version: asked.append(version) or False
+    row = window.folder_settings.app_update_row
+    target = tmp_path / "bundle"
+    target.mkdir()
+    row.offer("99.0.0", RELEASE, str(target))
+    package = SimpleNamespace(version="99.0.0")
+    row._on_ready(package)
+    assert asked == ["99.0.0"]
+    assert launches == []
+    assert not window._closing and window.isVisible()
+    assert row.state() == "ready" and row.button_text() == BUTTON_RESTART
 
-    window.topbar.show_update("99.0.0", RELEASE)
-    QApplication.processEvents()
-    assert not window.topbar.update_button.isHidden()
-    shown_width = window.topbar.sizeHint().width()
-    assert shown_width > hidden_width
-
-    window.topbar.refresh()                               # the bar's own refresh keeps the offer
-    QApplication.processEvents()
-    assert not window.topbar.update_button.isHidden()
-    assert window.topbar.update_button.text() == "↑ 99.0.0 available"
-
-    window.topbar.clear_update()
-    QApplication.processEvents()
-    assert window.topbar.update_button.isHidden()
-    assert window.topbar.sizeHint().width() == hidden_width
+    window._confirm_update_restart = lambda version: asked.append(version) or True
+    row.button.click()
+    assert asked == ["99.0.0", "99.0.0"]
+    assert launches == [(package, os.getpid())]
+    assert window._closing
+    assert not window.isVisible()
 
 
-def test_the_offer_survives_a_run_and_a_new_folder(make_window, tmp_project, opening):
-    """It is read-only, like Logs: a run hides Folder settings and Start but
-    not this, and opening another folder does not withdraw it."""
+def test_helper_launch_failure_keeps_the_window_open_and_reports_it(
+        make_window, monkeypatch, tmp_path, opening):
     opened, open_url = opening
+
+    def fail_launch(package, pid):
+        raise OSError("access denied")
+
+    monkeypatch.setattr(updates, "launch_update_helper", fail_launch)
     window = make_window(open_url=open_url)
     window.show()
-    window.open_folder(str(tmp_project(fixture="slay")))
-    window.topbar.show_update("99.0.0", RELEASE)
     QApplication.processEvents()
-    assert not window.topbar.update_button.isHidden()
-
-    window.topbar.refresh()
-    QApplication.processEvents()
-    assert not window.topbar.update_button.isHidden()
-
-    window.open_folder(str(tmp_project(fixture="slay")))
-    window.topbar.refresh()
-    QApplication.processEvents()
-    assert not window.topbar.update_button.isHidden()
-    assert window.topbar.update_url() == RELEASE
-
-
-def test_the_offer_is_a_real_button_with_a_visible_focus_ring(make_window, qapp):
-    """It is keyboard reachable: Tab stops on it and the theme draws the ring
-    (an ID selector would otherwise outrank `QPushButton:focus`)."""
-    from app.theme import qss, tokens
-
-    window = make_window()
-    window.topbar.show_update("99.0.0", RELEASE)
-    button = window.topbar.update_button
-    assert button.focusPolicy() != 0                       # Qt.FocusPolicy.NoFocus
-    sheet = qss.build_stylesheet()
-    assert "QPushButton#UpdateButton:focus" in sheet
-    rule = sheet[sheet.index("QPushButton#UpdateButton {"):]
-    assert f"color: {tokens.ACC};" in rule                 # the offer is accent ink ...
-    assert f"border: 1px dashed {tokens.ACC_DIM};" in rule  # ... inside a dashed annotation
+    window._confirm_update_restart = lambda version: True
+    row = window.folder_settings.app_update_row
+    target = tmp_path / "bundle"
+    target.mkdir()
+    row.offer("99.0.0", RELEASE, str(target))
+    row._on_ready(SimpleNamespace(version="99.0.0"))
+    assert window.isVisible() and not window._closing
+    assert window._pending_update is None
+    assert window.error_banner.title() == "Could not start the update"
+    assert "access denied" in window.error_banner.text()
+    assert row.state() == "ready"                         # retry after the banner is dismissed
 
 
 def test_the_window_checks_for_updates_after_its_delay(make_window, opening):
@@ -421,7 +593,9 @@ def test_the_window_checks_for_updates_after_its_delay(make_window, opening):
     assert window._update_timer is not None and window._update_timer.isActive()
     assert not checker.started()                           # not before the delay is up
     assert _pump_until(checker.started)
-    assert _pump_until(lambda: not window.topbar.update_button.isHidden())
+    assert _pump_until(window.topbar.update_indicator_visible)
+    assert not window.topbar.settings_button.isVisible()    # still the start view
+    assert window.folder_settings.app_update_row.state() == "unsupported"
 
 
 def test_the_default_delay_is_the_promised_two_and_a_half_seconds():
@@ -443,7 +617,3 @@ def test_a_window_that_closes_before_its_check_takes_the_timer_with_it(make_wind
     window.close()
     assert timer.parent() is window
     assert not timer.isActive()
-
-
-def test_the_button_text_names_the_version():
-    assert update_text("3.0.2") == "↑ 3.0.2 available"

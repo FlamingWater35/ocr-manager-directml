@@ -545,8 +545,10 @@ def windows_artifacts(tree: Path, version: str, dist: Path, work: Path) -> list[
     shutil.copy2(PACKAGING / "windows" / "launcher.rc", build)
     shutil.copy2(ico, build / "app.ico")
     run(["rc", "/nologo", "/fo", "launcher.res", "launcher.rc"], cwd=build)
+    # shell32.lib is for CommandLineToArgvW in the silent self-update helper
+    # mode of the same executable (see packaging/windows/launcher.c).
     run(["cl", "/nologo", "/O2", "/W4", "/DUNICODE", "/D_UNICODE", "launcher.c", "launcher.res",
-         "/link", "/SUBSYSTEM:WINDOWS", "user32.lib", "/OUT:launcher.exe"], cwd=build)
+         "/link", "/SUBSYSTEM:WINDOWS", "user32.lib", "shell32.lib", "/OUT:launcher.exe"], cwd=build)
     shutil.copy2(build / "launcher.exe", tree / f"{APP_NAME}.exe")
     shutil.copy2(PACKAGING / "windows" / "ocr-manager-cli.cmd", tree / "ocr-manager-cli.cmd")
 

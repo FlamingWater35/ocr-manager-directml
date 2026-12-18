@@ -43,6 +43,8 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal
 
+from core import app_update as app_update_core
+from core.runtime.paths import BundleError, current_bundle
 from app.version import __version__
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,51 @@ USER_AGENT = f"OCR-Manager/{__version__} (+https://github.com/{REPOSITORY})"
 # on a machine that is offline).
 ENV_NAME = "OCR_MANAGER_UPDATE_CHECK"
 FALSE_WORDS = ("0", "false", "no", "off")
+
+# Re-exported so the window and the settings row reach the Qt-free updater
+# through one app-layer module (views may not import core).
+UpdatePackage = app_update_core.UpdatePackage
+UpdateError = app_update_core.UpdateError
+stage_update = app_update_core.stage_update
+
+
+def self_update_target(environ: Mapping[str, str] | None = None) -> tuple[str | None, str]:
+    """The running bundle's folder when this build can replace itself, else
+    (None, reason).  The decision belongs to the Qt-free updater; this thin
+    door is what the window calls.
+    """
+    target, reason = app_update_core.self_update_target(environ)
+    return (str(target) if target is not None else None), reason
+
+
+def cleanup_stale_updates() -> None:
+    """Remove update leftovers next to the running bundle, if there is one."""
+    try:
+        bundle = current_bundle()
+    except BundleError as exc:
+        logger.debug("not cleaning update leftovers: %s", exc)
+        return
+    if bundle is not None:
+        app_update_core.cleanup_stale_updates(bundle.root)
+
+
+def start_stale_update_cleanup() -> None:
+    """Do that removal off the GUI thread: the previous bundle can be a
+    multi-gigabyte tree, and the new window must paint while it is deleted."""
+    try:
+        bundle = current_bundle()
+    except BundleError as exc:
+        logger.debug("not cleaning update leftovers: %s", exc)
+        return
+    if bundle is None:
+        return
+    threading.Thread(target=app_update_core.cleanup_stale_updates, args=(bundle.root,),
+                     name="update-cleanup", daemon=True).start()
+
+
+def launch_update_helper(package: UpdatePackage, parent_pid: int | None = None):
+    """Start the silent native helper that swaps the bundle after this exits."""
+    return app_update_core.launch_update_helper(package, parent_pid)
 
 
 @dataclass(frozen=True)
@@ -253,3 +300,65 @@ class UpdateChecker(QObject):
             self.finished.emit()
         except RuntimeError:                            # the window went away while we asked
             logger.debug("update check finished after its window closed")
+
+
+class SelfUpdateTask(QObject):
+    """Download and stage one release off the GUI thread.
+
+    Like ``UpdateChecker`` this uses a daemon thread rather than a QThread
+    child: closing the window while a large download is in progress must not
+    make Qt destroy a still-running thread.  The next launch cleans the
+    partial staging folder up.  Every signal is emitted from the worker and
+    queued onto the GUI thread by Qt.
+    """
+
+    progress = Signal(int, int)             # received bytes, total (0 when unknown)
+    phase = Signal(str)                     # "downloading" | "extracting"
+    ready = Signal(object)                  # UpdatePackage
+    failed = Signal(str)
+    finished = Signal()
+
+    def __init__(self, version: str, tag: str, target: str,
+                 repository: str = REPOSITORY, parent: QObject | None = None, *,
+                 stage: Callable[..., UpdatePackage] | None = None):
+        super().__init__(parent)
+        self._version = version
+        self._tag = tag
+        self._target = target
+        self._repository = repository
+        self._stage = stage if stage is not None else stage_update
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._run, name="update-download", daemon=True)
+        self._thread.start()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        thread = self._thread
+        if thread is None:
+            return True
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def _run(self) -> None:
+        try:
+            package = self._stage(
+                self._target, self._version, self._tag, self._repository,
+                progress=lambda done, total: self.progress.emit(int(done), int(total)),
+                phase=lambda name: self.phase.emit(str(name)),
+            )
+            logger.info("app update %s staged in %s", self._version, package.stage_dir)
+            self.ready.emit(package)
+        except Exception as exc:                        # noqa: BLE001 - becomes the row's sentence
+            logger.warning("app update %s failed: %s", self._version, exc, exc_info=True)
+            try:
+                self.failed.emit(str(exc) or type(exc).__name__)
+            except RuntimeError:
+                logger.debug("update download failed after its window closed")
+        finally:
+            try:
+                self.finished.emit()
+            except RuntimeError:
+                logger.debug("update download finished after its window closed")

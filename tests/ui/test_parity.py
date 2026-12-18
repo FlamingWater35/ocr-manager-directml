@@ -269,14 +269,17 @@ PARITY = {
         "tests/test_episode_cache.py::test_the_seed_is_the_newest_siblings_crop_as_fractions",
         "tests/test_episode_cache.py::test_the_last_speed_is_video_seconds_per_wall_second",
     ],
-    # Newer than §11, added with the first release: the window asks GitHub
-    # once, 2.5 s after it opens, and offers a later release as a button.
-    # Losing it would be silent -- the button would simply never appear --
+    # Newer than §11: the window asks GitHub once, 2.5 s after it opens,
+    # marks Settings, and offers either the in-app update or the release page.
+    # Losing it would be silent -- the indicator would simply never appear --
     # so it carries the same obligation as the rows above.
-    "Update check: a later release is offered in the top bar": [
-        "tests/ui/test_updates.py::test_an_available_update_becomes_a_button_that_opens_its_page",
-        "tests/ui/test_updates.py::test_the_update_button_takes_no_room_until_there_is_an_update",
-        "tests/ui/test_updates.py::test_the_offer_survives_a_run_and_a_new_folder",
+    "Update check: an available release marks Settings and offers an update": [
+        "tests/ui/test_updates.py::test_the_row_offers_update_for_a_bundle_and_release_page_otherwise",
+        "tests/ui/test_updates.py::test_update_button_shows_a_real_progress_bar_and_then_asks_to_restart",
+        "tests/ui/test_updates.py::test_an_available_update_marks_settings_and_not_the_start_view",
+        "tests/ui/test_updates.py::test_a_build_without_self_update_opens_the_release_page_from_settings",
+        "tests/ui/test_updates.py::test_restart_confirmation_launches_the_helper_only_after_yes",
+        "tests/ui/test_updates.py::test_helper_launch_failure_keeps_the_window_open_and_reports_it",
         "tests/ui/test_updates.py::test_the_window_checks_for_updates_after_its_delay",
         "tests/ui/test_updates.py::test_a_window_that_closes_before_its_check_takes_the_timer_with_it",
         "tests/ui/test_updates.py::test_the_checker_reports_off_the_gui_thread_and_finishes_once",

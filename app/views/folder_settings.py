@@ -57,6 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.theme import tokens
+from app.views.app_update_row import AppUpdateRow
 from app.views.ffmpeg_update_row import FfmpegRow
 from app.views.folder_settings_fields import (
     EXTRACTION_FIELDS,
@@ -78,6 +79,9 @@ from app.widgets.base import Button, ElidedLabel, SegmentedControl, Toggle
 
 TITLE = "⚙ Folder settings"
 # The row's key in the last section: what it names, and what it explains.
+APP_UPDATE_KEY = "OCR Manager"
+APP_UPDATE_NOTE = ("Updates are downloaded from GitHub and checked against the release's "
+                   "SHA-256 before anything is replaced.")
 FFMPEG_KEY = "ffmpeg"
 FFMPEG_NOTE = "Used to decode every video. It ships with the app; updating it never needs an install."
 # Lengths below are the mockup's own pixels; every use goes through
@@ -215,6 +219,8 @@ class FolderSettingsSheet(QWidget):
                 self.mask_label.setProperty("kvRole", "value")
                 section.add_row(MASK_KEY, self.mask_label, MASK_NOTE)
             if title == TOOLS_SECTION:
+                self.app_update_row = AppUpdateRow()
+                section.add_block(APP_UPDATE_KEY, self.app_update_row, APP_UPDATE_NOTE)
                 # The ffmpeg pair belongs to the installation, not to a folder,
                 # so its row lives in the last section with the other settings
                 # that apply to everything -- see app/views/ffmpeg_update_row.py
@@ -300,6 +306,10 @@ class FolderSettingsSheet(QWidget):
         return spin
 
     # --- public ---------------------------------------------------------------------------
+
+    def show_update(self, version: str, url: str, target: str | None) -> None:
+        """Put the available OCR Manager release in its Tools row."""
+        self.app_update_row.offer(version, url, target)
 
     def open(self) -> None:
         """Show the sheet (sliding in when it was closed) and move focus into it."""

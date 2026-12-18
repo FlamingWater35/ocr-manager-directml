@@ -44,8 +44,8 @@ ROW_KEYS = {
                    "Minimum repeating segment", "Merge repeating silences", "Crop width (% of frame)",
                    "Crop vertical padding (% of frame height)", "Crop minimum height (% of frame height)",
                    "Subtitle band starts at (% from top)"],
-    # Not a folder setting: the ffmpeg pair belongs to the installation.
-    "Tools": ["ffmpeg"],
+    # Not folder settings: the app updater and ffmpeg belong to the installation.
+    "Tools": ["OCR Manager", "ffmpeg"],
 }
 # FolderSettings fields with no editor: B9 does not list frames_to_skip / use_gpu
 # (the old app never exposed them either), label_mask_crops is the read-only mask

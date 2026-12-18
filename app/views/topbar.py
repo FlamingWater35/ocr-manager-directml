@@ -13,12 +13,10 @@ chips, and Folder settings / Logs / Start.
 - The "Review · Run" switch shows while a run exists, until another folder
   opens (ruling B12); the window switches the centre and right area.
 
-- "↑ 3.0.2 available" is an offer, not a task: a small ghost button that
-  appears only when `app.updates` found a later release, opens its GitHub
-  page, and never asks anything. It sits beside Logs and stays there during
-  a run for the same reason Logs does -- it is read-only -- but it takes no
-  room while hidden, so a build that is up to date looks exactly as it did
-  before this feature existed.
+- An available release is offered inside settings.  The settings button
+  carries a small accent dot while one is waiting; the start screen has no
+  settings button, so the offer takes no room there.  Nothing here opens the
+  release page or interrupts a run: this is only a quiet indicator.
 - During a run (plan 3B Task 5, B12/B13) the chips, Folder settings and
   Start give way to the run status in place of the path (`run_status_text`,
   refreshed every second) and "⏸ pause" / "▶ resume" and "■ stop"; both are
@@ -41,13 +39,13 @@ from __future__ import annotations
 import os
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QSizePolicy, QWidget
 
 from app.run_snapshot import run_status_text
 from app.theme import tokens
 from app.views.deferred import Deferred
-from app.widgets.base import Button, Chip, ElidedLabel, SegmentedControl
+from app.widgets.base import Button, Chip, Dot, ElidedLabel, SegmentedControl
 
 APP_NAME = "OCR Manager"
 PAUSE_TEXT, RESUME_TEXT, STOP_TEXT = "⏸ Pause", "▶ Resume", "■ Stop"
@@ -64,13 +62,7 @@ FOLDER_SETTINGS_TEXT, EPISODE_SETTINGS_TEXT = "⚙ Folder settings", "⚙ Settin
 EPISODE_START_TEXT = "▶ Start OCR"
 FOLDER_MODES, EPISODE_MODES = ["Review", "Run"], ["Review", "Working"]
 OPEN_TOOLTIP = "Open an episode (Ctrl+O) or a folder (Ctrl+Shift+O)"
-UPDATE_TOOLTIP = "Open the {version} release page on GitHub"
-
-
-def update_text(version: str) -> str:
-    """The update offer. The arrow says "later than what you have"; the
-    version says which, so the button is worth a look before it is clicked."""
-    return f"↑ {version} available"
+UPDATE_SETTINGS_TOOLTIP = "Update {version} is available in settings"
 
 
 def start_text(count: int) -> str:
@@ -116,7 +108,6 @@ class TopBar(QWidget):
     start_requested = Signal()
     open_requested = Signal()
     mode_changed = Signal(int)          # 0 Review, 1 Run
-    update_requested = Signal()         # the "↑ x.y.z available" button was clicked
 
     def __init__(self, controller, parent: QWidget | None = None):
         super().__init__(parent)
@@ -165,19 +156,16 @@ class TopBar(QWidget):
         self.pause_button.clicked.connect(self._toggle_run_pause)
         self.stop_button = Button(STOP_TEXT, "ghost")
         self.stop_button.clicked.connect(lambda _checked=False: self._controller.stop_run())
-        # Hidden until `show_update` is told a newer release exists. It is
-        # built unconditionally so a test can assert the "up to date" state
-        # without reaching into the layout: hidden IS the state.
-        self.update_button = Button("", "ghost", small=True)
-        self.update_button.setObjectName("UpdateButton")
-        self.update_button.clicked.connect(self.update_requested)
-        self.update_button.hide()
-        self._update_url = ""
+        self._update_version = ""
+        self.settings_indicator = Dot("warn", self.settings_button)
+        self.settings_indicator.setObjectName("SettingsUpdateIndicator")
+        self.settings_indicator.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.settings_indicator.hide()
+        self.settings_button.installEventFilter(self)
         layout.addWidget(self.settings_button)
         layout.addWidget(self.logs_button)
-        layout.addWidget(self.update_button)
         layout.addWidget(self.start_error_label)
-        for button in (self.settings_button, self.logs_button, self.update_button, self.start_button,
+        for button in (self.settings_button, self.logs_button, self.start_button,
                        self.pause_button, self.stop_button):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         for button in (self.start_button, self.pause_button, self.stop_button):
@@ -209,21 +197,37 @@ class TopBar(QWidget):
 
     # --- the update offer -------------------------------------------------------------
 
-    def show_update(self, version: str, url: str = "") -> None:
-        """Offer `version` in the bar. `url` is the page the window opens;
-        the bar only draws the button and emits `update_requested`."""
-        self._update_url = url
-        self.update_button.setText(update_text(version))
-        self.update_button.setToolTip(UPDATE_TOOLTIP.format(version=version))
-        self.update_button.setAccessibleName(update_text(version))
-        self.update_button.show()
+    def show_update(self, version: str) -> None:
+        """Mark the settings button as carrying an update for `version`."""
+        self._update_version = version
+        self.settings_indicator.show()
+        self.settings_button.setToolTip(UPDATE_SETTINGS_TOOLTIP.format(version=version))
+        self._place_update_indicator()
 
     def clear_update(self) -> None:
-        self._update_url = ""
-        self.update_button.hide()
+        self._update_version = ""
+        self.settings_indicator.hide()
+        self.settings_button.setToolTip("")
 
-    def update_url(self) -> str:
-        return self._update_url
+    def update_indicator_visible(self) -> bool:
+        return not self.settings_indicator.isHidden()
+
+    def _place_update_indicator(self) -> None:
+        """Keep the dot on the settings button's upper-right corner as its
+        label changes between Folder settings and Settings."""
+        if not hasattr(self, "settings_indicator"):
+            return
+        margin = tokens.px(3)
+        self.settings_indicator.move(
+            max(0, self.settings_button.width() - self.settings_indicator.width() - margin),
+            margin,
+        )
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is getattr(self, "settings_button", None) and event.type() in (
+                QEvent.Type.Resize, QEvent.Type.Show, QEvent.Type.StyleChange):
+            self._place_update_indicator()
+        return super().eventFilter(watched, event)
 
     def _toggle_run_pause(self) -> None:
         snapshot = self._controller.run_snapshot()
@@ -246,6 +250,7 @@ class TopBar(QWidget):
             widget.setVisible(is_open and not run_active)
         self._chips.setVisible(is_open and not run_active and episode is None)
         self.settings_button.setText(FOLDER_SETTINGS_TEXT if episode is None else EPISODE_SETTINGS_TEXT)
+        self._place_update_indicator()
         modes = FOLDER_MODES if episode is None else EPISODE_MODES
         if self.run_switch.labels() != modes:
             self.run_switch.set_texts(modes)

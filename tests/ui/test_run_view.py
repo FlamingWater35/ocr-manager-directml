@@ -691,7 +691,9 @@ def fake_typeperf(monkeypatch, tmp_path: Path, body: str, *, args_record: Path |
     script = tmp_path / "fake-typeperf.py"
     prologue = ""
     if args_record is not None:
-        prologue = f"import sys\nopen(r'{args_record}', 'w').write(' '.join(sys.argv[1:]))\n"
+        # A Python stand-in receives the script path as argv[0]; there is no
+        # interpreter arg after it that sys.argv[1:] could see.
+        prologue = f"import sys\nopen(r'{args_record}', 'w').write(' '.join(sys.argv))\n"
     script.write_text(prologue + body, encoding="utf-8")
     monkeypatch.setattr(run_view_module, "GPU_PROGRAM", sys.executable)
     monkeypatch.setattr(run_view_module, "GPU_ARGUMENTS", [str(script)])
